@@ -1,5 +1,7 @@
 export type Platform = 'whatsapp' | 'telegram' | 'teams' | 'linkedin';
 
+export type EnabledPlatforms = Record<Platform, boolean>;
+
 export type ConnectorState =
   | 'disconnected'
   | 'connecting'
@@ -23,7 +25,6 @@ export interface ConnectorStatus {
   };
   error?: string;
   lastSyncedAt?: string;
-  demoMode?: boolean;
 }
 
 export interface Reaction {
@@ -80,13 +81,14 @@ export interface Conversation {
   lastMessageAt: string; // ISO string
   lastMessageIsMe: boolean;
   participantsCount?: number;
-  isDemo?: boolean;
 }
 
 export type WsEvent =
   | { type: 'message:new'; payload: Message }
   | { type: 'message:updated'; payload: Message }
+  | { type: 'message:deleted'; payload: { id: string; conversationId: string } }
   | { type: 'conversation:updated'; payload: Conversation }
+  | { type: 'conversation:deleted'; payload: { id: string } }
   | { type: 'connector:status'; payload: ConnectorStatus }
   | { type: 'typing'; payload: { conversationId: string; senderName: string; isTyping: boolean } };
 

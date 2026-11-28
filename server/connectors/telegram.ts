@@ -104,7 +104,6 @@ export class TelegramConnector extends BaseConnector {
 
       this.setStatus({
         state: 'connected',
-        demoMode: false,
         accountName: displayName,
         accountHandle: me?.username ? `@${me.username}` : me?.phone ? `+${me.phone}` : undefined,
         lastSyncedAt: new Date().toISOString(),
@@ -136,7 +135,6 @@ export class TelegramConnector extends BaseConnector {
             ? new Date(lastMsg.date * 1000).toISOString()
             : new Date().toISOString(),
           lastMessageIsMe: Boolean(lastMsg?.out),
-          isDemo: false,
         };
         this.emit('conversation', conv);
 
@@ -215,5 +213,15 @@ export class TelegramConnector extends BaseConnector {
     }
     const result = await this.client.sendMessage(externalChatId, { message: body });
     return result?.id ? String(result.id) : undefined;
+  }
+
+  public async deleteMessage(externalChatId: string, externalMessageId: string, _isMe: boolean): Promise<boolean> {
+    if (!this.client || this.status.state !== 'connected') {
+      return false;
+    }
+    const msgId = Number(externalMessageId);
+    if (!Number.isFinite(msgId)) return false;
+    await this.client.deleteMessages(externalChatId, [msgId], { revoke: true });
+    return true;
   }
 }

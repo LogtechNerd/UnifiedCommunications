@@ -17,7 +17,6 @@ export abstract class BaseConnector extends EventEmitter {
     this.status = {
       platform,
       state: 'disconnected',
-      demoMode: true,
     };
   }
 
@@ -33,4 +32,12 @@ export abstract class BaseConnector extends EventEmitter {
   public abstract connect(payload?: ConnectPayload): Promise<void>;
   public abstract disconnect(): Promise<void>;
   public abstract sendMessage(externalChatId: string, body: string): Promise<string | undefined>;
+
+  public async deleteMessage(
+    _externalChatId: string,
+    _externalMessageId: string,
+    _isMe: boolean
+  ): Promise<boolean> {
+    return false;
+  }
 }

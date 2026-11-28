@@ -1,30 +1,36 @@
-import { Inbox, Moon, Plug, Search, Sun } from 'lucide-react';
-import type { ConnectorStatus, Platform } from '../../shared/types';
+import { Inbox, Moon, Plug, Search, Settings, Sun } from 'lucide-react';
+import type { ConnectorStatus, EnabledPlatforms, Platform } from '../../shared/types';
 import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
 const PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
 
 interface Props {
   activePlatform: Platform | 'all';
+  enabledPlatforms: EnabledPlatforms;
   onSelectPlatform: (p: Platform | 'all') => void;
   unreadByPlatform: Record<Platform | 'all', number>;
   connectors: Record<Platform, ConnectorStatus>;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onOpenConnections: () => void;
+  onOpenSettings: () => void;
   onOpenPalette: () => void;
 }
 
 export function SidebarRail({
   activePlatform,
+  enabledPlatforms,
   onSelectPlatform,
   unreadByPlatform,
   connectors,
   theme,
   onToggleTheme,
   onOpenConnections,
+  onOpenSettings,
   onOpenPalette,
 }: Props) {
+  const visiblePlatforms = PLATFORMS.filter((platform) => enabledPlatforms[platform]);
+
   return (
     <nav className="sidebar-rail" aria-label="Platforms">
       <div className="brand-mark" title="Relay">
@@ -41,9 +47,9 @@ export function SidebarRail({
         {unreadByPlatform.all > 0 && <span className="rail-badge">{unreadByPlatform.all}</span>}
       </button>
 
-      <div className="rail-divider" />
+      {visiblePlatforms.length > 0 && <div className="rail-divider" />}
 
-      {PLATFORMS.map((platform) => {
+      {visiblePlatforms.map((platform) => {
         const isActive = activePlatform === platform;
         const unread = unreadByPlatform[platform] || 0;
         const connected = connectors[platform]?.state === 'connected';
@@ -53,7 +59,7 @@ export function SidebarRail({
             id={`rail-platform-${platform}`}
             className={`rail-btn ${isActive ? 'active' : ''}`}
             onClick={() => onSelectPlatform(platform)}
-            title={`${PLATFORM_META[platform].name}${connected ? ' (Connected)' : ' (Demo)'}`}
+            title={`${PLATFORM_META[platform].name}${connected ? ' (Connected)' : ' (Not connected)'}`}
           >
             <PlatformIcon platform={platform} size={20} colored={isActive} />
             {unread > 0 && <span className="rail-badge">{unread}</span>}
@@ -80,6 +86,15 @@ export function SidebarRail({
         title="Manage Platform Connections"
       >
         <Plug size={19} strokeWidth={1.9} />
+      </button>
+
+      <button
+        id="rail-settings"
+        className="rail-btn"
+        onClick={onOpenSettings}
+        title="Options"
+      >
+        <Settings size={19} strokeWidth={1.9} />
       </button>
 
       <button

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ExternalLink, Loader2, RefreshCw, ShieldCheck, Wifi, WifiOff, X } from 'lucide-react';
-import type { ConnectPayload, ConnectorStatus, Platform } from '../../shared/types';
+import type { ConnectPayload, ConnectorStatus, EnabledPlatforms, Platform } from '../../shared/types';
 import { api } from '../api';
 import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
@@ -8,6 +8,8 @@ const PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
 
 interface Props {
   connectors: Record<Platform, ConnectorStatus>;
+  enabledPlatforms: EnabledPlatforms;
+  onTogglePlatform: (platform: Platform) => void;
   onConnect: (platform: Platform, payload?: ConnectPayload) => Promise<void>;
   onDisconnect: (platform: Platform) => Promise<void>;
   onRefreshConnectors: () => Promise<void>;
@@ -16,6 +18,8 @@ interface Props {
 
 export function ConnectionsModal({
   connectors,
+  enabledPlatforms,
+  onTogglePlatform,
   onConnect,
   onDisconnect,
   onRefreshConnectors,
@@ -187,21 +191,39 @@ export function ConnectionsModal({
           <div className="platform-tabs">
             {PLATFORMS.map((p) => {
               const isConnected = connectors[p]?.state === 'connected';
+              const isHidden = !enabledPlatforms[p];
               return (
                 <button
                   key={p}
-                  className={`platform-tab ${tab === p ? 'active' : ''}`}
+                  className={`platform-tab ${tab === p ? 'active' : ''} ${isHidden ? 'hidden-platform' : ''}`}
                   onClick={() => {
                     setTab(p);
                     setActionError(null);
                   }}
                 >
-                  <PlatformIcon platform={p} size={15} colored />
+                  <PlatformIcon platform={p} size={15} colored={!isHidden} />
                   <span>{PLATFORM_META[p].shortName}</span>
                   {isConnected && <CheckCircle2 size={13} color="var(--status-green)" />}
+                  {isHidden && !isConnected && <span className="hidden-tag">Hidden</span>}
                 </button>
               );
             })}
+          </div>
+
+          <div className="visibility-toggle-bar">
+            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              Display <strong>{PLATFORM_META[tab].name}</strong> in sidebar &amp; inbox
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={enabledPlatforms[tab]}
+              aria-label={`Display ${PLATFORM_META[tab].name}`}
+              className={`toggle-switch ${enabledPlatforms[tab] ? 'on' : ''}`}
+              onClick={() => onTogglePlatform(tab)}
+            >
+              <span className="toggle-thumb" />
+            </button>
           </div>
 
           {(actionError || status?.error) && (

@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
-import type { Conversation, Message, Platform, Reaction } from '../shared/types.js';
+import type { Conversation, EnabledPlatforms, Message, Platform, Reaction } from '../shared/types.js';
 
 export const DATA_DIR = process.env.RELAY_DATA_DIR
   ? path.resolve(process.env.RELAY_DATA_DIR)
@@ -67,6 +67,14 @@ export function initDb(): void {
       config_json TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    DELETE FROM conversations WHERE is_demo = 1;
   `);
 }
 
@@ -89,7 +97,6 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
     lastMessageAt: String(row.last_message_at),
     lastMessageIsMe: Boolean(row.last_message_is_me),
     participantsCount: row.participants_count ? Number(row.participants_count) : undefined,
-    isDemo: Boolean(row.is_demo),
   };
 }
 
@@ -157,7 +164,7 @@ export function upsertConversation(conv: Conversation): void {
     conv.lastMessageAt,
     conv.lastMessageIsMe ? 1 : 0,
     conv.participantsCount ?? null,
-    conv.isDemo ? 1 : 0
+    0
   );
 }
 
@@ -187,6 +194,50 @@ export function listMessages(conversationId: string, limit = 100): Message[] {
     .prepare(`SELECT * FROM messages WHERE conversation_id = ? ORDER BY timestamp ASC LIMIT ?`)
     .all(conversationId, limit) as Record<string, unknown>[];
   return rows.map(rowToMessage);
+}
+
+export function getMessage(id: string): Message | undefined {
+  const row = db.prepare(`SELECT * FROM messages WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  return row ? rowToMessage(row) : undefined;
+}
+
+export function deleteMessage(
+  messageId: string
+): { deleted: Message; updatedConversation?: Conversation } | undefined {
+  const deleted = getMessage(messageId);
+  if (!deleted) return undefined;
+
+  db.prepare(`DELETE FROM messages WHERE id = ?`).run(messageId);
+
+  const latest = db
+    .prepare(`SELECT body, timestamp, is_me FROM messages WHERE conversation_id = ? ORDER BY timestamp DESC LIMIT 1`)
+    .get(deleted.conversationId) as { body: string; timestamp: string; is_me: number } | undefined;
+
+  if (latest) {
+    db.prepare(`
+      UPDATE conversations
+      SET last_message_preview = ?, last_message_at = ?, last_message_is_me = ?
+      WHERE id = ?
+    `).run(latest.body, latest.timestamp, latest.is_me ? 1 : 0, deleted.conversationId);
+  } else {
+    db.prepare(`
+      UPDATE conversations
+      SET last_message_preview = '', last_message_is_me = 0
+      WHERE id = ?
+    `).run(deleted.conversationId);
+  }
+
+  return {
+    deleted,
+    updatedConversation: getConversation(deleted.conversationId),
+  };
+}
+
+export function deleteConversation(conversationId: string): boolean {
+  const existing = getConversation(conversationId);
+  if (!existing) return false;
+  db.prepare(`DELETE FROM conversations WHERE id = ?`).run(conversationId);
+  return true;
 }
 
 export function insertMessage(msg: Message): void {
@@ -282,7 +333,47 @@ export function deleteConnectorConfig(platform: Platform): void {
   db.prepare(`DELETE FROM connector_configs WHERE platform = ?`).run(platform);
 }
 
-export function getConversationCount(): number {
-  const row = db.prepare(`SELECT COUNT(*) as cnt FROM conversations`).get() as { cnt: number };
-  return row.cnt;
+const DEFAULT_ENABLED_PLATFORMS: EnabledPlatforms = {
+  whatsapp: true,
+  telegram: true,
+  teams: true,
+  linkedin: true,
+};
+
+export function getEnabledPlatforms(): { platforms: EnabledPlatforms; saved: boolean } {
+  const row = db.prepare(`SELECT value_json FROM app_settings WHERE key = ?`).get('enabled_platforms') as
+    | { value_json: string }
+    | undefined;
+  if (!row) {
+    return { platforms: { ...DEFAULT_ENABLED_PLATFORMS }, saved: false };
+  }
+  try {
+    const parsed = JSON.parse(row.value_json) as Partial<EnabledPlatforms>;
+    return {
+      platforms: {
+        whatsapp: parsed.whatsapp !== false,
+        telegram: parsed.telegram !== false,
+        teams: parsed.teams !== false,
+        linkedin: parsed.linkedin !== false,
+      },
+      saved: true,
+    };
+  } catch {
+    return { platforms: { ...DEFAULT_ENABLED_PLATFORMS }, saved: false };
+  }
+}
+
+export function saveEnabledPlatforms(input: Partial<EnabledPlatforms>): EnabledPlatforms {
+  const normalized: EnabledPlatforms = {
+    whatsapp: input.whatsapp !== false,
+    telegram: input.telegram !== false,
+    teams: input.teams !== false,
+    linkedin: input.linkedin !== false,
+  };
+  db.prepare(`
+    INSERT INTO app_settings (key, value_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+  `).run('enabled_platforms', JSON.stringify(normalized), new Date().toISOString());
+  return normalized;
 }

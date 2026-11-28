@@ -1,4 +1,5 @@
-import { Archive, Bell, BellOff, Pin } from 'lucide-react';
+import { useState } from 'react';
+import { Archive, Bell, BellOff, Pin, Trash2 } from 'lucide-react';
 import type { Conversation } from '../../shared/types';
 import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
@@ -7,10 +8,22 @@ interface Props {
   onTogglePin: () => void;
   onToggleMute: () => void;
   onArchive: () => void;
+  onDelete: () => Promise<void>;
 }
 
-export function ContactDrawer({ conversation, onTogglePin, onToggleMute, onArchive }: Props) {
+export function ContactDrawer({ conversation, onTogglePin, onToggleMute, onArchive, onDelete }: Props) {
   const meta = PLATFORM_META[conversation.platform];
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    setDeleting(true);
+    try {
+      await onDelete();
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <aside className="info-drawer" aria-label="Conversation Details">
@@ -60,16 +73,48 @@ export function ContactDrawer({ conversation, onTogglePin, onToggleMute, onArchi
         )}
         <div className="info-kv">
           <span>Source</span>
-          <span>{conversation.isDemo ? 'Local Demo Seed' : 'Live Synced'}</span>
+          <span>Live Synced</span>
         </div>
       </div>
 
-      <div className="info-section" style={{ borderBottom: 'none' }}>
+      <div className="info-section">
         <div className="info-section-title">Local Storage</div>
         <p style={{ margin: 0, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
           Messages are cached locally in SQLite (<code>data/relay.db</code>) for instant offline search and zero-latency
           switching across platforms.
         </p>
+      </div>
+
+      <div className="info-section" style={{ borderBottom: 'none' }}>
+        <div className="info-section-title">Manage Thread</div>
+        {confirmDelete ? (
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              className="btn-danger"
+              style={{ flex: 1 }}
+              disabled={deleting}
+              onClick={() => void handleConfirmDelete()}
+            >
+              {deleting ? 'Deleting…' : 'Confirm Delete'}
+            </button>
+            <button
+              className="btn-secondary"
+              disabled={deleting}
+              onClick={() => setConfirmDelete(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            className="btn-danger"
+            style={{ width: '100%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 7 }}
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2 size={14} />
+            Delete Local Thread
+          </button>
+        )}
       </div>
     </aside>
   );

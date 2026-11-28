@@ -1,25 +1,62 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ConnectPayload, ConnectorStatus, Conversation, Message, Platform, WsEvent } from '../shared/types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  ConnectPayload,
+  ConnectorStatus,
+  Conversation,
+  EnabledPlatforms,
+  Message,
+  Platform,
+  WsEvent,
+} from '../shared/types';
 import { api, createRealtimeSocket } from './api';
 import { SidebarRail } from './components/SidebarRail';
 import { ConversationList, type ListFilter } from './components/ConversationList';
 import { ChatPane } from './components/ChatPane';
 import { ContactDrawer } from './components/ContactDrawer';
 import { ConnectionsModal } from './components/ConnectionsModal';
+import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 
-const DEFAULT_CONNECTORS: Record<Platform, ConnectorStatus> = {
-  whatsapp: { platform: 'whatsapp', state: 'disconnected', demoMode: true },
-  telegram: { platform: 'telegram', state: 'disconnected', demoMode: true },
-  teams: { platform: 'teams', state: 'disconnected', demoMode: true },
-  linkedin: { platform: 'linkedin', state: 'disconnected', demoMode: true },
+const ENABLED_PLATFORMS_STORAGE_KEY = 'relay-enabled-platforms';
+
+const DEFAULT_ENABLED_PLATFORMS: EnabledPlatforms = {
+  whatsapp: true,
+  telegram: true,
+  teams: true,
+  linkedin: true,
 };
+
+const DEFAULT_CONNECTORS: Record<Platform, ConnectorStatus> = {
+  whatsapp: { platform: 'whatsapp', state: 'disconnected' },
+  telegram: { platform: 'telegram', state: 'disconnected' },
+  teams: { platform: 'teams', state: 'disconnected' },
+  linkedin: { platform: 'linkedin', state: 'disconnected' },
+};
+
+function loadSavedEnabledPlatforms(): EnabledPlatforms {
+  try {
+    const raw = localStorage.getItem(ENABLED_PLATFORMS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_ENABLED_PLATFORMS };
+    const parsed = JSON.parse(raw) as Partial<EnabledPlatforms>;
+    return {
+      whatsapp: parsed.whatsapp !== false,
+      telegram: parsed.telegram !== false,
+      teams: parsed.teams !== false,
+      linkedin: parsed.linkedin !== false,
+    };
+  } catch {
+    return { ...DEFAULT_ENABLED_PLATFORMS };
+  }
+}
 
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = localStorage.getItem('relay-theme');
     return saved === 'dark' ? 'dark' : 'light';
   });
+
+  const [enabledPlatforms, setEnabledPlatforms] = useState<EnabledPlatforms>(loadSavedEnabledPlatforms);
+  const enabledPlatformsRef = useRef(enabledPlatforms);
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -32,6 +69,7 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [showDrawer, setShowDrawer] = useState(false);
   const [showConnections, setShowConnections] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
 
   // Sync theme to document root
@@ -39,6 +77,12 @@ export function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('relay-theme', theme);
   }, [theme]);
+
+  // Persist enabled platforms locally
+  useEffect(() => {
+    enabledPlatformsRef.current = enabledPlatforms;
+    localStorage.setItem(ENABLED_PLATFORMS_STORAGE_KEY, JSON.stringify(enabledPlatforms));
+  }, [enabledPlatforms]);
 
   // Global ⌘K / Ctrl+K shortcut
   useEffect(() => {
@@ -52,23 +96,44 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  const refreshData = useCallback(async () => {
+    try {
+      const [convs, statuses, platformSettings] = await Promise.all([
+        api.getConversations(),
+        api.getConnectors(),
+        api.getEnabledPlatforms(),
+      ]);
+
+      let effectiveEnabled = enabledPlatformsRef.current;
+      if (platformSettings) {
+        if (platformSettings.saved) {
+          effectiveEnabled = platformSettings.platforms;
+          setEnabledPlatforms(platformSettings.platforms);
+        } else if (localStorage.getItem(ENABLED_PLATFORMS_STORAGE_KEY)) {
+          void api.saveEnabledPlatforms(effectiveEnabled);
+        }
+      }
+
+      setConversations(convs);
+      setSelectedId((prev) => {
+        if (prev && convs.some((c) => c.id === prev && effectiveEnabled[c.platform])) {
+          return prev;
+        }
+        return convs.find((c) => effectiveEnabled[c.platform])?.id ?? null;
+      });
+
+      const map = { ...DEFAULT_CONNECTORS };
+      for (const s of statuses) map[s.platform] = s;
+      setConnectors(map);
+    } catch (err) {
+      console.error('Failed to load initial data:', err);
+    }
+  }, []);
+
   // Initial load
   useEffect(() => {
-    void (async () => {
-      try {
-        const [convs, statuses] = await Promise.all([api.getConversations(), api.getConnectors()]);
-        setConversations(convs);
-        if (convs.length > 0) {
-          setSelectedId(convs[0].id);
-        }
-        const map = { ...DEFAULT_CONNECTORS };
-        for (const s of statuses) map[s.platform] = s;
-        setConnectors(map);
-      } catch (err) {
-        console.error('Failed to load initial data:', err);
-      }
-    })();
-  }, []);
+    void refreshData();
+  }, [refreshData]);
 
   // Load messages whenever selected conversation changes
   useEffect(() => {
@@ -85,47 +150,72 @@ export function App() {
 
   // Real-time WebSocket subscription
   useEffect(() => {
-    const disconnect = createRealtimeSocket((event: WsEvent) => {
-      if (event.type === 'message:new') {
-        const msg = event.payload;
-        setMessagesByConv((prev) => {
-          const existing = prev[msg.conversationId] || [];
-          if (existing.some((m) => m.id === msg.id)) return prev;
-          return { ...prev, [msg.conversationId]: [...existing, msg] };
-        });
-      } else if (event.type === 'message:updated') {
-        const msg = event.payload;
-        setMessagesByConv((prev) => {
-          const existing = prev[msg.conversationId] || [];
-          return {
-            ...prev,
-            [msg.conversationId]: existing.map((m) => (m.id === msg.id ? msg : m)),
-          };
-        });
-      } else if (event.type === 'conversation:updated') {
-        const updated = event.payload;
-        setConversations((prev) => {
-          const exists = prev.some((c) => c.id === updated.id);
-          const next = exists
-            ? prev.map((c) => (c.id === updated.id ? updated : c))
-            : [updated, ...prev];
-          return next
-            .filter((c) => !c.isArchived)
-            .sort((a, b) => {
-              if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-              return new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime();
-            });
-        });
-      } else if (event.type === 'connector:status') {
-        const status = event.payload;
-        setConnectors((prev) => ({ ...prev, [status.platform]: status }));
-      } else if (event.type === 'typing') {
-        const { conversationId, senderName, isTyping } = event.payload;
-        setTypingByConv((prev) => ({ ...prev, [conversationId]: isTyping ? senderName : null }));
+    const disconnect = createRealtimeSocket(
+      (event: WsEvent) => {
+        if (event.type === 'message:new') {
+          const msg = event.payload;
+          setMessagesByConv((prev) => {
+            const existing = prev[msg.conversationId] || [];
+            if (existing.some((m) => m.id === msg.id)) return prev;
+            return { ...prev, [msg.conversationId]: [...existing, msg] };
+          });
+        } else if (event.type === 'message:updated') {
+          const msg = event.payload;
+          setMessagesByConv((prev) => {
+            const existing = prev[msg.conversationId] || [];
+            return {
+              ...prev,
+              [msg.conversationId]: existing.map((m) => (m.id === msg.id ? msg : m)),
+            };
+          });
+        } else if (event.type === 'message:deleted') {
+          const { id, conversationId } = event.payload;
+          setMessagesByConv((prev) => {
+            const existing = prev[conversationId];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              [conversationId]: existing.filter((m) => m.id !== id),
+            };
+          });
+        } else if (event.type === 'conversation:updated') {
+          const updated = event.payload;
+          setConversations((prev) => {
+            const exists = prev.some((c) => c.id === updated.id);
+            const next = exists
+              ? prev.map((c) => (c.id === updated.id ? updated : c))
+              : [updated, ...prev];
+            return next
+              .filter((c) => !c.isArchived)
+              .sort((a, b) => {
+                if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+                return new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime();
+              });
+          });
+        } else if (event.type === 'conversation:deleted') {
+          const { id } = event.payload;
+          setConversations((prev) => prev.filter((c) => c.id !== id));
+          setMessagesByConv((prev) => {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+          setSelectedId((prev) => (prev === id ? null : prev));
+        } else if (event.type === 'connector:status') {
+          const status = event.payload;
+          setConnectors((prev) => ({ ...prev, [status.platform]: status }));
+        } else if (event.type === 'typing') {
+          const { conversationId, senderName, isTyping } = event.payload;
+          setTypingByConv((prev) => ({ ...prev, [conversationId]: isTyping ? senderName : null }));
+        }
+      },
+      () => {
+        void refreshData();
       }
-    });
+    );
     return disconnect;
-  }, []);
+  }, [refreshData]);
 
   const handleSelectConversation = useCallback(async (conv: Conversation) => {
     setSelectedId(conv.id);
@@ -139,14 +229,24 @@ export function App() {
     }
   }, []);
 
+  const enabledConversations = useMemo(
+    () => conversations.filter((c) => enabledPlatforms[c.platform]),
+    [conversations, enabledPlatforms]
+  );
+
+  const allPlatformsHidden = useMemo(
+    () => !Object.values(enabledPlatforms).some(Boolean),
+    [enabledPlatforms]
+  );
+
   const selectedConversation = useMemo(
-    () => conversations.find((c) => c.id === selectedId) || null,
-    [conversations, selectedId]
+    () => enabledConversations.find((c) => c.id === selectedId) || null,
+    [enabledConversations, selectedId]
   );
 
   const visibleConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return conversations.filter((c) => {
+    return enabledConversations.filter((c) => {
       if (activePlatform !== 'all' && c.platform !== activePlatform) return false;
       if (listFilter === 'unread' && c.unreadCount === 0) return false;
       if (listFilter === 'pinned' && !c.isPinned) return false;
@@ -159,7 +259,7 @@ export function App() {
       }
       return true;
     });
-  }, [conversations, activePlatform, listFilter, searchQuery]);
+  }, [enabledConversations, activePlatform, listFilter, searchQuery]);
 
   const unreadByPlatform = useMemo(() => {
     const counts: Record<Platform | 'all', number> = {
@@ -169,12 +269,38 @@ export function App() {
       teams: 0,
       linkedin: 0,
     };
-    for (const c of conversations) {
+    for (const c of enabledConversations) {
       counts.all += c.unreadCount;
       counts[c.platform] += c.unreadCount;
     }
     return counts;
-  }, [conversations]);
+  }, [enabledConversations]);
+
+  const handleTogglePlatform = useCallback(
+    (platform: Platform) => {
+      const nextValue = !enabledPlatforms[platform];
+      const next: EnabledPlatforms = { ...enabledPlatforms, [platform]: nextValue };
+      setEnabledPlatforms(next);
+      void api.saveEnabledPlatforms(next).catch(() => {});
+
+      if (!nextValue) {
+        if (activePlatform === platform) {
+          setActivePlatform('all');
+        }
+        if (selectedConversation?.platform === platform) {
+          setSelectedId(null);
+          setShowDrawer(false);
+        }
+      }
+    },
+    [enabledPlatforms, activePlatform, selectedConversation]
+  );
+
+  const handleEnableAllPlatforms = useCallback(() => {
+    const next = { ...DEFAULT_ENABLED_PLATFORMS };
+    setEnabledPlatforms(next);
+    void api.saveEnabledPlatforms(next).catch(() => {});
+  }, []);
 
   const handleSendMessage = async (
     body: string,
@@ -182,6 +308,16 @@ export function App() {
   ) => {
     if (!selectedConversation) return;
     await api.sendMessage(selectedConversation.id, body, replyTo);
+  };
+
+  const handleDeleteMessage = async (messageId: string) => {
+    if (!selectedConversation) return;
+    const convId = selectedConversation.id;
+    await api.deleteMessage(messageId);
+    setMessagesByConv((prev) => ({
+      ...prev,
+      [convId]: (prev[convId] || []).filter((m) => m.id !== messageId),
+    }));
   };
 
   const handleToggleReaction = async (messageId: string, emoji: string) => {
@@ -205,6 +341,20 @@ export function App() {
   const handleArchive = async () => {
     if (!selectedConversation) return;
     await api.updateConversation(selectedConversation.id, { isArchived: true });
+    setSelectedId(null);
+    setShowDrawer(false);
+  };
+
+  const handleDeleteConversation = async () => {
+    if (!selectedConversation) return;
+    const targetId = selectedConversation.id;
+    await api.deleteConversation(targetId);
+    setConversations((prev) => prev.filter((c) => c.id !== targetId));
+    setMessagesByConv((prev) => {
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
     setSelectedId(null);
     setShowDrawer(false);
   };
@@ -234,12 +384,14 @@ export function App() {
     <div className="app-shell">
       <SidebarRail
         activePlatform={activePlatform}
+        enabledPlatforms={enabledPlatforms}
         onSelectPlatform={setActivePlatform}
         unreadByPlatform={unreadByPlatform}
         connectors={connectors}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
         onOpenConnections={() => setShowConnections(true)}
+        onOpenSettings={() => setShowSettings(true)}
         onOpenPalette={() => setShowPalette(true)}
       />
 
@@ -249,10 +401,13 @@ export function App() {
         activePlatform={activePlatform}
         filter={listFilter}
         searchQuery={searchQuery}
+        hasAnyEnabledConversations={enabledConversations.length > 0}
+        allPlatformsHidden={allPlatformsHidden}
         onSelect={(c) => void handleSelectConversation(c)}
         onFilterChange={setListFilter}
         onSearchChange={setSearchQuery}
         onOpenConnections={() => setShowConnections(true)}
+        onOpenSettings={() => setShowSettings(true)}
       />
 
       <ChatPane
@@ -260,24 +415,33 @@ export function App() {
         messages={selectedId ? messagesByConv[selectedId] || [] : []}
         typingSender={selectedId ? typingByConv[selectedId] || null : null}
         showDrawer={showDrawer}
+        enabledPlatforms={enabledPlatforms}
+        hasAnyEnabledConversations={enabledConversations.length > 0}
         onToggleDrawer={() => setShowDrawer((v) => !v)}
         onTogglePin={() => void handleTogglePin()}
         onSendMessage={handleSendMessage}
+        onDeleteMessage={handleDeleteMessage}
         onToggleReaction={(id, emoji) => void handleToggleReaction(id, emoji)}
+        onOpenConnections={() => setShowConnections(true)}
+        onOpenSettings={() => setShowSettings(true)}
       />
 
       {showDrawer && selectedConversation && (
         <ContactDrawer
+          key={selectedConversation.id}
           conversation={selectedConversation}
           onTogglePin={() => void handleTogglePin()}
           onToggleMute={() => void handleToggleMute()}
           onArchive={() => void handleArchive()}
+          onDelete={handleDeleteConversation}
         />
       )}
 
       {showConnections && (
         <ConnectionsModal
           connectors={connectors}
+          enabledPlatforms={enabledPlatforms}
+          onTogglePlatform={handleTogglePlatform}
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
           onRefreshConnectors={handleRefreshConnectors}
@@ -285,12 +449,26 @@ export function App() {
         />
       )}
 
+      {showSettings && (
+        <SettingsModal
+          enabledPlatforms={enabledPlatforms}
+          connectors={connectors}
+          theme={theme}
+          onTogglePlatform={handleTogglePlatform}
+          onEnableAllPlatforms={handleEnableAllPlatforms}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onOpenConnections={() => setShowConnections(true)}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+
       {showPalette && (
         <CommandPalette
-          conversations={conversations}
+          conversations={enabledConversations}
           theme={theme}
           onSelectConversation={(c) => void handleSelectConversation(c)}
           onOpenConnections={() => setShowConnections(true)}
+          onOpenSettings={() => setShowSettings(true)}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           onClose={() => setShowPalette(false)}
         />

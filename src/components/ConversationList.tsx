@@ -10,10 +10,13 @@ interface Props {
   activePlatform: Platform | 'all';
   filter: ListFilter;
   searchQuery: string;
+  hasAnyEnabledConversations: boolean;
+  allPlatformsHidden: boolean;
   onSelect: (conv: Conversation) => void;
   onFilterChange: (f: ListFilter) => void;
   onSearchChange: (q: string) => void;
   onOpenConnections: () => void;
+  onOpenSettings: () => void;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -39,10 +42,13 @@ export function ConversationList({
   activePlatform,
   filter,
   searchQuery,
+  hasAnyEnabledConversations,
+  allPlatformsHidden,
   onSelect,
   onFilterChange,
   onSearchChange,
   onOpenConnections,
+  onOpenSettings,
 }: Props) {
   const heading = activePlatform === 'all' ? 'Inbox' : PLATFORM_META[activePlatform].name;
 
@@ -131,7 +137,23 @@ export function ConversationList({
       <div className="conv-scroll">
         {conversations.length === 0 ? (
           <div className="empty-state" style={{ padding: '48px 16px' }}>
-            <p>No conversations match this filter.</p>
+            {allPlatformsHidden ? (
+              <>
+                <p style={{ marginBottom: 12 }}>All messaging tools are hidden.</p>
+                <button className="btn-secondary" onClick={onOpenSettings}>
+                  Open Options
+                </button>
+              </>
+            ) : !hasAnyEnabledConversations ? (
+              <>
+                <p style={{ marginBottom: 12 }}>No conversations yet. Connect an account to sync your chats.</p>
+                <button className="btn-primary" onClick={onOpenConnections}>
+                  Connect Accounts
+                </button>
+              </>
+            ) : (
+              <p>No conversations match this filter.</p>
+            )}
           </div>
         ) : (
           <>

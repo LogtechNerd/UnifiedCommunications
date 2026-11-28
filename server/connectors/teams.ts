@@ -1,6 +1,6 @@
 import { BaseConnector } from './base.js';
 import { deleteConnectorConfig, loadConnectorConfig, saveConnectorConfig } from '../db.js';
-import type { ConnectPayload, Conversation, Message } from '../../shared/types.js';
+import type { ConnectPayload, Conversation } from '../../shared/types.js';
 
 interface TeamsSavedConfig {
   mode: 'graph_device_code' | 'session_token';
@@ -118,7 +118,6 @@ export class TeamsConnector extends BaseConnector {
 
       this.setStatus({
         state: 'connected',
-        demoMode: false,
         accountName: this.config.accountName,
         accountHandle: this.config.accountHandle,
         lastSyncedAt: new Date().toISOString(),
@@ -215,7 +214,6 @@ export class TeamsConnector extends BaseConnector {
             await this.syncGraphChats();
             this.setStatus({
               state: 'connected',
-              demoMode: false,
               deviceCode: undefined,
               accountName: this.config.accountName,
               accountHandle: this.config.accountHandle,
@@ -270,7 +268,6 @@ export class TeamsConnector extends BaseConnector {
         lastMessagePreview: preview,
         lastMessageAt: timestamp,
         lastMessageIsMe: false,
-        isDemo: false,
       };
       this.emit('conversation', conv);
     }
@@ -304,7 +301,6 @@ export class TeamsConnector extends BaseConnector {
         lastMessagePreview: preview,
         lastMessageAt: timestamp,
         lastMessageIsMe: false,
-        isDemo: false,
       };
       this.emit('conversation', conv);
     }
@@ -391,5 +387,24 @@ export class TeamsConnector extends BaseConnector {
     }
 
     return undefined;
+  }
+
+  public async deleteMessage(externalChatId: string, externalMessageId: string, isMe: boolean): Promise<boolean> {
+    if (!this.config || this.status.state !== 'connected' || !isMe) {
+      return false;
+    }
+    if (this.config.mode === 'session_token' && this.config.skypeToken && this.config.chatServiceUrl) {
+      const res = await fetch(
+        `${this.config.chatServiceUrl}/users/ME/conversations/${encodeURIComponent(externalChatId)}/messages/${encodeURIComponent(externalMessageId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authentication: `skypetoken=${this.config.skypeToken}`,
+          },
+        }
+      );
+      return res.ok;
+    }
+    return false;
   }
 }

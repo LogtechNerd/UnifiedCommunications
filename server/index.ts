@@ -4,17 +4,21 @@ import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { randomUUID } from 'node:crypto';
 import {
+  deleteConversation,
+  deleteMessage,
   getConversation,
+  getEnabledPlatforms,
+  getMessage,
   initDb,
   insertMessage,
   listConversations,
   listMessages,
+  saveEnabledPlatforms,
   searchAll,
   toggleMessageReaction,
   updateConversationFlags,
   upsertConversation,
 } from './db.js';
-import { seedDemoDataIfEmpty } from './seed.js';
 import { WhatsAppConnector } from './connectors/whatsapp.js';
 import { TelegramConnector } from './connectors/telegram.js';
 import { TeamsConnector } from './connectors/teams.js';
@@ -25,7 +29,6 @@ import type { ConnectPayload, ConnectorStatus, Conversation, Message, Platform, 
 const PORT = Number(process.env.RELAY_PORT) || 3456;
 
 initDb();
-seedDemoDataIfEmpty();
 
 const app = express();
 app.use(cors());
@@ -71,7 +74,7 @@ for (const connector of Object.values(connectors)) {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '0.1.0', timestamp: new Date().toISOString() });
+  res.json({ ok: true, version: '0.3.0', timestamp: new Date().toISOString() });
 });
 
 // Conversations
@@ -90,32 +93,20 @@ app.patch('/api/conversations/:id', (req, res) => {
   res.json(updated);
 });
 
+app.delete('/api/conversations/:id', (req, res) => {
+  const deleted = deleteConversation(req.params.id);
+  if (!deleted) {
+    res.status(404).json({ error: 'Conversation not found' });
+    return;
+  }
+  broadcast({ type: 'conversation:deleted', payload: { id: req.params.id } });
+  res.json({ ok: true, id: req.params.id });
+});
+
 // Messages
 app.get('/api/conversations/:id/messages', (req, res) => {
   res.json(listMessages(req.params.id));
 });
-
-const DEMO_REPLIES: Record<Platform, string[]> = {
-  whatsapp: [
-    'Sounds great! See you there.',
-    'Perfect — just added it to my calendar 👍',
-    'Got it! Will text you when I’m on the way.',
-  ],
-  telegram: [
-    'Nice, pulling the latest commit now to verify.',
-    'That makes total sense. Cleanest approach by far.',
-    'Awesome, let’s ship it!',
-  ],
-  teams: [
-    'Thanks for the update — I’ll mention it in the standup notes.',
-    'Looks solid from my side. Ready to promote to production whenever you are.',
-    'Acknowledged! Let’s sync right after lunch if anything pops up.',
-  ],
-  linkedin: [
-    'Appreciate the quick response! Tuesday afternoon works great on my end.',
-    'Thanks so much — looking forward to chatting soon.',
-  ],
-};
 
 app.post('/api/conversations/:id/messages', async (req, res) => {
   const conv = getConversation(req.params.id);
@@ -127,6 +118,14 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
   const body = String(req.body.body || '').trim();
   if (!body) {
     res.status(400).json({ error: 'Message body is required' });
+    return;
+  }
+
+  const connector = connectors[conv.platform];
+  if (!conv.externalId || connector.getStatus().state !== 'connected') {
+    res.status(503).json({
+      error: `${conv.platform} is not connected. Reconnect in Platform Connections to send messages.`,
+    });
     return;
   }
 
@@ -144,22 +143,16 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
     reactions: [],
   };
 
-  // If this is a live conversation and the connector is connected, dispatch to the real platform
-  const connector = connectors[conv.platform];
-  if (!conv.isDemo && conv.externalId && connector.getStatus().state === 'connected') {
-    try {
-      const extId = await connector.sendMessage(conv.externalId, body);
-      msg.externalId = extId;
-      msg.status = 'delivered';
-    } catch (err: any) {
-      msg.status = 'failed';
-      insertMessage(msg);
-      broadcast({ type: 'message:new', payload: msg });
-      res.status(502).json({ error: err?.message || 'Platform delivery failed', message: msg });
-      return;
-    }
-  } else {
-    msg.status = 'read';
+  try {
+    const extId = await connector.sendMessage(conv.externalId, body);
+    msg.externalId = extId;
+    msg.status = 'delivered';
+  } catch (err: any) {
+    msg.status = 'failed';
+    insertMessage(msg);
+    broadcast({ type: 'message:new', payload: msg });
+    res.status(502).json({ error: err?.message || 'Platform delivery failed', message: msg });
+    return;
   }
 
   insertMessage(msg);
@@ -169,36 +162,38 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
   broadcast({ type: 'conversation:updated', payload: updatedConv });
 
   res.status(201).json(msg);
+});
 
-  // In demo conversations, simulate a natural typing indicator + reply so the UX feels alive
-  if (conv.isDemo) {
-    const senderName = conv.isGroup ? 'Team Member' : conv.title;
-    setTimeout(() => {
-      broadcast({ type: 'typing', payload: { conversationId: conv.id, senderName, isTyping: true } });
-    }, 650);
-
-    setTimeout(() => {
-      broadcast({ type: 'typing', payload: { conversationId: conv.id, senderName, isTyping: false } });
-      const pool = DEMO_REPLIES[conv.platform];
-      const replyText = pool[Math.floor(Math.random() * pool.length)];
-      const replyMsg: Message = {
-        id: randomUUID(),
-        conversationId: conv.id,
-        platform: conv.platform,
-        senderId: `demo-${conv.platform}`,
-        senderName,
-        isMe: false,
-        body: replyText,
-        timestamp: new Date().toISOString(),
-        status: 'delivered',
-        reactions: [],
-      };
-      insertMessage(replyMsg);
-      const afterConv = getConversation(conv.id);
-      broadcast({ type: 'message:new', payload: replyMsg });
-      if (afterConv) broadcast({ type: 'conversation:updated', payload: afterConv });
-    }, 2200);
+app.delete('/api/messages/:id', async (req, res) => {
+  const msg = getMessage(req.params.id);
+  if (!msg) {
+    res.status(404).json({ error: 'Message not found' });
+    return;
   }
+
+  const conv = getConversation(msg.conversationId);
+  let remoteDeleted = false;
+  const connector = connectors[msg.platform];
+  if (
+    req.query.remote !== 'false' &&
+    conv?.externalId &&
+    msg.externalId &&
+    connector.getStatus().state === 'connected'
+  ) {
+    try {
+      remoteDeleted = await connector.deleteMessage(conv.externalId, msg.externalId, msg.isMe);
+    } catch (err) {
+      console.warn(`[Relay Backend] Remote delete failed for ${msg.platform}/${msg.id}:`, err);
+    }
+  }
+
+  const result = deleteMessage(msg.id);
+  broadcast({ type: 'message:deleted', payload: { id: msg.id, conversationId: msg.conversationId } });
+  if (result?.updatedConversation) {
+    broadcast({ type: 'conversation:updated', payload: result.updatedConversation });
+  }
+
+  res.json({ ok: true, id: msg.id, conversationId: msg.conversationId, remoteDeleted });
 });
 
 // Reactions
@@ -225,6 +220,16 @@ app.get('/api/search', (req, res) => {
     return;
   }
   res.json(searchAll(q));
+});
+
+// Settings
+app.get('/api/settings/platforms', (_req, res) => {
+  res.json(getEnabledPlatforms());
+});
+
+app.put('/api/settings/platforms', (req, res) => {
+  const platforms = saveEnabledPlatforms(req.body || {});
+  res.json({ platforms, saved: true });
 });
 
 // Connectors

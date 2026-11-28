@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, Plug, Search, Sun } from 'lucide-react';
+import { Moon, Plug, Search, Settings, Sun } from 'lucide-react';
 import type { Conversation } from '../../shared/types';
 import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
@@ -8,6 +8,7 @@ interface Props {
   theme: 'light' | 'dark';
   onSelectConversation: (conv: Conversation) => void;
   onOpenConnections: () => void;
+  onOpenSettings: () => void;
   onToggleTheme: () => void;
   onClose: () => void;
 }
@@ -17,6 +18,7 @@ export function CommandPalette({
   theme,
   onSelectConversation,
   onOpenConnections,
+  onOpenSettings,
   onToggleTheme,
   onClose,
 }: Props) {
@@ -60,41 +62,47 @@ export function CommandPalette({
 
         <div className="palette-results">
           <div className="conv-section-label">Conversations</div>
-          {filtered.slice(0, 7).map((conv) => (
-            <button
-              key={conv.id}
-              className="palette-item"
-              onClick={() => {
-                onSelectConversation(conv);
-                onClose();
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                <div className="avatar avatar-sm" style={{ background: conv.avatarColor }}>
-                  {conv.avatarInitials}
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{conv.title}</div>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--text-secondary)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      maxWidth: 360,
-                    }}
-                  >
-                    {conv.lastMessagePreview}
+          {filtered.length === 0 ? (
+            <div style={{ padding: '8px 11px', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
+              No matching conversations
+            </div>
+          ) : (
+            filtered.slice(0, 7).map((conv) => (
+              <button
+                key={conv.id}
+                className="palette-item"
+                onClick={() => {
+                  onSelectConversation(conv);
+                  onClose();
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <div className="avatar avatar-sm" style={{ background: conv.avatarColor }}>
+                    {conv.avatarInitials}
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{conv.title}</div>
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--text-secondary)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        maxWidth: 360,
+                      }}
+                    >
+                      {conv.lastMessagePreview}
+                    </div>
                   </div>
                 </div>
-              </div>
-              <span className="platform-chip">
-                <PlatformIcon platform={conv.platform} size={11} colored />
-                {PLATFORM_META[conv.platform].shortName}
-              </span>
-            </button>
-          ))}
+                <span className="platform-chip">
+                  <PlatformIcon platform={conv.platform} size={11} colored />
+                  {PLATFORM_META[conv.platform].shortName}
+                </span>
+              </button>
+            ))
+          )}
 
           <div className="conv-section-label" style={{ marginTop: 6 }}>
             Actions
@@ -108,7 +116,19 @@ export function CommandPalette({
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
               <Plug size={15} color="var(--accent)" />
-              Manage Platform Connections (WhatsApp, Telegram, Teams, LinkedIn)
+              Manage Platform Connections
+            </span>
+          </button>
+          <button
+            className="palette-item"
+            onClick={() => {
+              onClose();
+              onOpenSettings();
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
+              <Settings size={15} color="var(--accent)" />
+              Options &amp; Visible Platforms
             </span>
           </button>
           <button

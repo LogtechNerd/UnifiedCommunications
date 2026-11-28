@@ -74,7 +74,6 @@ export class LinkedInConnector extends BaseConnector {
 
       this.setStatus({
         state: 'connected',
-        demoMode: false,
         accountName,
         accountHandle: me?.miniProfile?.publicIdentifier ? `in/${me.miniProfile.publicIdentifier}` : 'Voyager Session',
         lastSyncedAt: new Date().toISOString(),
@@ -129,7 +128,6 @@ export class LinkedInConnector extends BaseConnector {
         lastMessagePreview: preview,
         lastMessageAt: timestamp,
         lastMessageIsMe: false,
-        isDemo: false,
       };
       this.emit('conversation', conv);
     }

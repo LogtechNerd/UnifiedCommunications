@@ -62,13 +62,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.2.2
-          releaseName: 'Relay v0.2.2 (Windows — Telegram & Bundled Engine Fix)'
+          tagName: v0.3.0
+          releaseName: 'Relay v0.3.0 (Windows — Platform Options, Message Deletion & Clean Start)'
           releaseBody: |
-            ## Relay v0.2.2 — Unified Messaging Desktop App
+            ## Relay v0.3.0 — Unified Messaging Desktop App
 
-            ### What's Fixed in v0.2.2
-            - **Fixed Telegram `Cannot find module 'bufferutil'` error**: Aliased `bufferutil` and `utf-8-validate` to their pure-JS fallbacks inside the bundled `server.cjs` so GramJS (`telegram`) works out of the box on Windows without native C++ addons.
+            ### What's New in v0.3.0
+            - **Platform Visibility Options**: Toggle unused messaging tools (WhatsApp, Telegram, Microsoft Teams, LinkedIn) on or off in Options or Platform Connections so only the tools you use appear in the sidebar, inbox, and Quick Switcher (`⌘K`).
+            - **Message & Thread Deletion**: Hover any message to delete it (with inline confirmation and best-effort remote delete on connected platforms), or delete local conversation threads from the info drawer.
+            - **Clean Start (No Placeholder Data)**: Removed bundled demo conversations/messages and automatically purge any legacy demo rows from existing local databases on startup.
 
             Download and run either installer below to test on Windows:
             - **`.exe` (NSIS Setup)** — recommended quick installer

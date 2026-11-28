@@ -42,9 +42,9 @@ export class WhatsAppConnector extends BaseConnector {
       fs.mkdirSync(AUTH_DIR, { recursive: true });
       const baileys = await import('@whiskeysockets/baileys');
       const makeWASocket = baileys.default ?? baileys.makeWASocket;
-      const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
+      const { useMultiFileAuthState: loadAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileys;
 
-      const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+      const { state, saveCreds } = await loadAuthState(AUTH_DIR);
       let version: [number, number, number] | undefined;
       try {
         const latest = await fetchLatestBaileysVersion();
@@ -94,7 +94,6 @@ export class WhatsAppConnector extends BaseConnector {
           this.setStatus({
             state: 'connected',
             qrDataUrl: undefined,
-            demoMode: false,
             accountName: user?.name || 'WhatsApp Account',
             accountHandle: user?.id ? `+${user.id.split(':')[0]}` : undefined,
             lastSyncedAt: new Date().toISOString(),
@@ -162,7 +161,6 @@ export class WhatsAppConnector extends BaseConnector {
               ? new Date(Number(chat.conversationTimestamp) * 1000).toISOString()
               : new Date().toISOString(),
             lastMessageIsMe: false,
-            isDemo: false,
           };
           this.emit('conversation', conv);
         }
@@ -225,7 +223,6 @@ export class WhatsAppConnector extends BaseConnector {
       lastMessagePreview: body,
       lastMessageAt: timestamp,
       lastMessageIsMe: isMe,
-      isDemo: false,
     };
 
     const msg: Message = {
@@ -275,5 +272,15 @@ export class WhatsAppConnector extends BaseConnector {
     }
     const result = await this.sock.sendMessage(externalChatId, { text: body });
     return result?.key?.id;
+  }
+
+  public async deleteMessage(externalChatId: string, externalMessageId: string, isMe: boolean): Promise<boolean> {
+    if (!this.sock || this.status.state !== 'connected' || !isMe) {
+      return false;
+    }
+    await this.sock.sendMessage(externalChatId, {
+      delete: { remoteJid: externalChatId, fromMe: true, id: externalMessageId },
+    });
+    return true;
   }
 }

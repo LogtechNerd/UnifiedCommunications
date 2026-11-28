@@ -9,22 +9,29 @@ import {
   Pin,
   Reply,
   Smile,
+  Trash2,
   X,
 } from 'lucide-react';
-import type { Conversation, Message } from '../../shared/types';
+import type { Conversation, EnabledPlatforms, Message, Platform } from '../../shared/types';
 import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
 const QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '🚀'];
+const PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
 
 interface Props {
   conversation: Conversation | null;
   messages: Message[];
   typingSender: string | null;
   showDrawer: boolean;
+  enabledPlatforms: EnabledPlatforms;
+  hasAnyEnabledConversations: boolean;
   onToggleDrawer: () => void;
   onTogglePin: () => void;
   onSendMessage: (body: string, replyTo?: { id: string; senderName: string; body: string }) => Promise<void>;
+  onDeleteMessage: (messageId: string) => Promise<void>;
   onToggleReaction: (messageId: string, emoji: string) => void;
+  onOpenConnections: () => void;
+  onOpenSettings: () => void;
 }
 
 function formatMessageTime(iso: string): string {
@@ -46,15 +53,23 @@ export function ChatPane({
   messages,
   typingSender,
   showDrawer,
+  enabledPlatforms,
+  hasAnyEnabledConversations,
   onToggleDrawer,
   onTogglePin,
   onSendMessage,
+  onDeleteMessage,
   onToggleReaction,
+  onOpenConnections,
+  onOpenSettings,
 }: Props) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [replyTo, setReplyTo] = useState<{ id: string; senderName: string; body: string } | null>(null);
   const [showEmojiQuick, setShowEmojiQuick] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -66,19 +81,53 @@ export function ChatPane({
   useEffect(() => {
     setReplyTo(null);
     setShowEmojiQuick(false);
+    setConfirmDeleteId(null);
+    setDeletingId(null);
+    setSendError(null);
     textareaRef.current?.focus();
   }, [conversation?.id]);
 
   if (!conversation) {
+    const enabledNames = PLATFORMS.filter((p) => enabledPlatforms[p]).map((p) => PLATFORM_META[p].name);
+    const noneEnabled = enabledNames.length === 0;
+
     return (
       <main className="chat-pane">
         <div className="empty-state">
           <MessageSquare size={36} strokeWidth={1.5} color="var(--text-tertiary)" />
-          <h3>Select a conversation</h3>
-          <p>
-            Choose any thread from WhatsApp, Telegram, Microsoft Teams, or LinkedIn — or press{' '}
-            <strong>⌘K</strong> to jump right in.
-          </p>
+          {noneEnabled ? (
+            <>
+              <h3>All messaging tools are hidden</h3>
+              <p>Enable at least one platform in Options to view your conversations here.</p>
+              <div className="empty-state-actions">
+                <button className="btn-primary" onClick={onOpenSettings}>
+                  Open Options
+                </button>
+              </div>
+            </>
+          ) : !hasAnyEnabledConversations ? (
+            <>
+              <h3>No conversations yet</h3>
+              <p>
+                Connect {enabledNames.join(', ')} to start receiving and sending messages in one inbox.
+              </p>
+              <div className="empty-state-actions">
+                <button className="btn-primary" onClick={onOpenConnections}>
+                  Connect Accounts
+                </button>
+                <button className="btn-secondary" onClick={onOpenSettings}>
+                  Options
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <h3>Select a conversation</h3>
+              <p>
+                Choose any thread from {enabledNames.join(', ')} — or press <strong>⌘K</strong> to jump right in.
+              </p>
+            </>
+          )}
         </div>
       </main>
     );
@@ -90,6 +139,7 @@ export function ChatPane({
     const trimmed = draft.trim();
     if (!trimmed || sending) return;
     setSending(true);
+    setSendError(null);
     setDraft('');
     const activeReply = replyTo || undefined;
     setReplyTo(null);
@@ -98,9 +148,28 @@ export function ChatPane({
     }
     try {
       await onSendMessage(trimmed, activeReply);
+    } catch (err: any) {
+      setDraft(trimmed);
+      setReplyTo(activeReply || null);
+      setSendError(err?.message || 'Failed to send message.');
     } finally {
       setSending(false);
       textareaRef.current?.focus();
+    }
+  };
+
+  const handleConfirmDelete = async (messageId: string) => {
+    setDeletingId(messageId);
+    try {
+      await onDeleteMessage(messageId);
+      if (replyTo?.id === messageId) {
+        setReplyTo(null);
+      }
+      setConfirmDeleteId(null);
+    } catch (err: any) {
+      setSendError(err?.message || 'Failed to delete message.');
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -113,6 +182,7 @@ export function ChatPane({
 
   const handleInputResize = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     setDraft(e.target.value);
+    if (sendError) setSendError(null);
     e.target.style.height = 'auto';
     e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
   };
@@ -137,12 +207,6 @@ export function ChatPane({
                   <span>·</span>
                   <span className={`presence-dot ${conversation.presence}`} />
                   <span style={{ textTransform: 'capitalize' }}>{conversation.presence}</span>
-                </>
-              )}
-              {conversation.isDemo && (
-                <>
-                  <span>·</span>
-                  <span style={{ color: 'var(--text-tertiary)' }}>Demo Preview</span>
                 </>
               )}
             </div>
@@ -219,30 +283,62 @@ export function ChatPane({
                   </div>
 
                   {/* Subtle hover quick-actions */}
-                  <div className="msg-hover-actions">
-                    {QUICK_REACTIONS.slice(0, 3).map((emoji) => (
-                      <button
-                        key={emoji}
-                        className="hover-action-btn"
-                        onClick={() => onToggleReaction(msg.id, emoji)}
-                        title={`React ${emoji}`}
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                    <button
-                      className="hover-action-btn"
-                      onClick={() =>
-                        setReplyTo({
-                          id: msg.id,
-                          senderName: msg.isMe ? 'You' : msg.senderName,
-                          body: msg.body.slice(0, 90),
-                        })
-                      }
-                      title="Reply"
-                    >
-                      <Reply size={13} />
-                    </button>
+                  <div className={`msg-hover-actions ${confirmDeleteId === msg.id ? 'confirming' : ''}`}>
+                    {confirmDeleteId === msg.id ? (
+                      <>
+                        <button
+                          className="hover-confirm-delete"
+                          disabled={deletingId === msg.id}
+                          onClick={() => void handleConfirmDelete(msg.id)}
+                          title="Confirm delete"
+                        >
+                          {deletingId === msg.id ? 'Deleting…' : 'Delete'}
+                        </button>
+                        <button
+                          className="hover-action-btn"
+                          disabled={deletingId === msg.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                          title="Cancel"
+                          aria-label="Cancel delete"
+                        >
+                          <X size={13} />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {QUICK_REACTIONS.slice(0, 3).map((emoji) => (
+                          <button
+                            key={emoji}
+                            className="hover-action-btn"
+                            onClick={() => onToggleReaction(msg.id, emoji)}
+                            title={`React ${emoji}`}
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                        <button
+                          className="hover-action-btn"
+                          onClick={() =>
+                            setReplyTo({
+                              id: msg.id,
+                              senderName: msg.isMe ? 'You' : msg.senderName,
+                              body: msg.body.slice(0, 90),
+                            })
+                          }
+                          title="Reply"
+                        >
+                          <Reply size={13} />
+                        </button>
+                        <button
+                          className="hover-action-btn danger"
+                          onClick={() => setConfirmDeleteId(msg.id)}
+                          title="Delete message"
+                          aria-label="Delete message"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -296,6 +392,25 @@ export function ChatPane({
 
       {/* Platform-Aware Composer */}
       <div className="composer-area">
+        {sendError && (
+          <div
+            className="callout error"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              marginBottom: 8,
+              padding: '8px 12px',
+            }}
+          >
+            <span>{sendError}</span>
+            <button className="icon-btn" onClick={() => setSendError(null)} aria-label="Dismiss error">
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {replyTo && (
           <div className="reply-banner">
             <div style={{ minWidth: 0 }}>
