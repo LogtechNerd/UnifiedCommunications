@@ -33,20 +33,35 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Bundle local Relay backend & embedded Node 22 runtime
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          npm run build:server
+          $nodePath = (Get-Command node).Source
+          Copy-Item -Path $nodePath -Destination src-tauri/resources/node.exe -Force
+          Get-ChildItem src-tauri/resources
+
       - name: Build & Publish Windows Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.1.0
-          releaseName: 'Relay v0.1.0 (Windows)'
+          tagName: v0.2.0
+          releaseName: 'Relay v0.2.0 (Windows — Embedded Local Engine)'
           releaseBody: |
-            ## Relay v0.1.0 — Unified Messaging Desktop App
+            ## Relay v0.2.0 — Unified Messaging Desktop App
 
-            Download and run either installer below to test Relay on Windows:
+            ### What's Fixed in v0.2.0
+            - **Embedded Local Backend Engine**: Relay now bundles Node 22 + the local connector daemon (`server.cjs`) directly inside the Windows installer and launches it automatically in the background (no console window, no manual setup).
+            - **WhatsApp QR Pairing**: Fixed QR code generation, status polling, automatic Baileys reconnect after scan (code 515), and initial chat history sync.
+            - **Telegram (MTProto)**: Fixed Node 22 ESM imports (`telegram/sessions/index.js` & `telegram/events/index.js`) and initial dialog message sync.
+            - **Microsoft Teams (Work M365)**: Auto-strips `skypetoken=` prefix and auto-detects `amer` / `emea` / `apac` Teams regional endpoints.
+            - **LinkedIn (Voyager)**: Auto-normalizes pasted `li_at` and `JSESSIONID` cookies.
+            - **Connections Modal**: Added live *Engine Online / Offline* indicator, visible error messages, and loading spinners.
+
+            Download and run either installer below to test on Windows:
             - **`.exe` (NSIS Setup)** — recommended quick installer
             - **`.msi` (Windows Installer)** — standard MSI package
-
-            > **Note:** When launched standalone, Relay opens with built-in demo conversations across WhatsApp, Telegram, Microsoft Teams, and LinkedIn. To connect live accounts, run `npm run dev:server` locally in the project directory.
           releaseDraft: false
           prerelease: false

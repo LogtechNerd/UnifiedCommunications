@@ -50,39 +50,65 @@ export class TeamsConnector extends BaseConnector {
    * Uses your authenticated Teams `skypetoken` from teams.microsoft.com.
    */
   private async connectWithSessionToken(payload?: ConnectPayload, saved?: TeamsSavedConfig): Promise<void> {
-    const skypeToken = payload?.skypeToken?.trim() || saved?.skypeToken;
-    const chatServiceUrl =
-      payload?.chatServiceUrl?.trim().replace(/\/$/, '') ||
+    const rawToken = (payload?.skypeToken || saved?.skypeToken || '').trim();
+    const skypeToken = rawToken.replace(/^skypetoken=/i, '').replace(/^Authentication:\s*skypetoken=/i, '').trim();
+    const preferredUrl = (
+      payload?.chatServiceUrl ||
       saved?.chatServiceUrl ||
-      'https://amer.ng.msg.teams.microsoft.com/v1';
+      'https://amer.ng.msg.teams.microsoft.com/v1'
+    )
+      .trim()
+      .replace(/\/$/, '');
 
     if (!skypeToken) {
       this.setStatus({
         state: 'error',
-        error: 'Paste your Teams skypetoken (from teams.microsoft.com DevTools → Application / Network).',
+        error: 'Paste your Teams skypetoken (from teams.microsoft.com DevTools → Network → Authentication header).',
       });
       return;
     }
 
     this.setStatus({ state: 'connecting', error: undefined });
 
-    try {
-      const res = await fetch(`${chatServiceUrl}/users/ME/conversations?view=msnp24Equivalent&pageSize=20`, {
-        headers: {
-          Authentication: `skypetoken=${skypeToken}`,
-          Accept: 'application/json',
-        },
-      });
+    const candidateUrls = Array.from(
+      new Set([
+        preferredUrl,
+        'https://amer.ng.msg.teams.microsoft.com/v1',
+        'https://emea.ng.msg.teams.microsoft.com/v1',
+        'https://apac.ng.msg.teams.microsoft.com/v1',
+      ])
+    );
 
-      if (!res.ok) {
-        throw new Error(`Teams returned HTTP ${res.status}. Your skypetoken may have expired.`);
+    try {
+      let matchedUrl: string | null = null;
+      let data: { conversations?: any[] } = {};
+      let lastStatus = 0;
+
+      for (const baseUrl of candidateUrls) {
+        const res = await fetch(`${baseUrl}/users/ME/conversations?view=msnp24Equivalent&pageSize=20`, {
+          headers: {
+            Authentication: `skypetoken=${skypeToken}`,
+            Accept: 'application/json',
+          },
+        });
+        lastStatus = res.status;
+        if (res.ok) {
+          matchedUrl = baseUrl;
+          data = (await res.json()) as { conversations?: any[] };
+          break;
+        }
       }
 
-      const data = (await res.json()) as { conversations?: any[] };
+      if (!matchedUrl) {
+        throw new Error(
+          `Teams returned HTTP ${lastStatus} across amer/emea/apac endpoints. Your skypetoken may have expired — refresh teams.microsoft.com and copy a fresh skypetoken.`
+        );
+      }
+
       this.config = {
         mode: 'session_token',
         skypeToken,
-        chatServiceUrl,
+        chatServiceUrl: matchedUrl,
         accountName: 'Microsoft Teams (Work)',
         accountHandle: 'Session Token Bridge',
       };

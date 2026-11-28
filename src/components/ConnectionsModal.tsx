@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { CheckCircle2, ExternalLink, Loader2, ShieldCheck, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, ExternalLink, Loader2, RefreshCw, ShieldCheck, Wifi, WifiOff, X } from 'lucide-react';
 import type { ConnectPayload, ConnectorStatus, Platform } from '../../shared/types';
+import { api } from '../api';
 import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
 const PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
@@ -9,11 +10,21 @@ interface Props {
   connectors: Record<Platform, ConnectorStatus>;
   onConnect: (platform: Platform, payload?: ConnectPayload) => Promise<void>;
   onDisconnect: (platform: Platform) => Promise<void>;
+  onRefreshConnectors: () => Promise<void>;
   onClose: () => void;
 }
 
-export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose }: Props) {
+export function ConnectionsModal({
+  connectors,
+  onConnect,
+  onDisconnect,
+  onRefreshConnectors,
+  onClose,
+}: Props) {
   const [tab, setTab] = useState<Platform>('whatsapp');
+  const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Telegram state
   const [tgApiId, setTgApiId] = useState('');
@@ -35,6 +46,63 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
 
   const status = connectors[tab];
 
+  const checkBackend = async () => {
+    const ok = await api.checkHealth();
+    setBackendOnline(ok);
+    if (ok) {
+      await onRefreshConnectors();
+    }
+  };
+
+  useEffect(() => {
+    void checkBackend();
+  }, []);
+
+  // Poll connector status every 1.2s while modal is open and any connector is transitioning
+  useEffect(() => {
+    if (!backendOnline) return;
+    const isPending = Object.values(connectors).some((c) =>
+      ['connecting', 'awaiting_qr', 'awaiting_code', 'awaiting_password', 'awaiting_device_code'].includes(c.state)
+    );
+    if (!isPending) return;
+    const timer = setInterval(() => {
+      void onRefreshConnectors();
+    }, 1200);
+    return () => clearInterval(timer);
+  }, [backendOnline, connectors, onRefreshConnectors]);
+
+  const runConnect = async (platform: Platform, payload?: ConnectPayload) => {
+    setActionError(null);
+    setBusy(true);
+    try {
+      await onConnect(platform, payload);
+      setBackendOnline(true);
+      setTimeout(() => void onRefreshConnectors(), 900);
+    } catch (err: any) {
+      const msg = err?.message || 'Could not reach the local Relay backend engine.';
+      setActionError(
+        msg.includes('fetch') || msg.includes('NetworkError')
+          ? 'Local Relay engine is not responding on port 3456. Please wait a second and retry, or restart Relay.'
+          : msg
+      );
+      void checkBackend();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runDisconnect = async (platform: Platform) => {
+    setActionError(null);
+    setBusy(true);
+    try {
+      await onDisconnect(platform);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to disconnect.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Manage Connections">
@@ -43,8 +111,18 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
             <ShieldCheck size={19} color="var(--accent)" />
             <div>
               <h2>Platform Connections</h2>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Direct local connectors — credentials stay on your machine in SQLite.
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>Direct local connectors — credentials stay on your machine.</span>
+                {backendOnline === true && (
+                  <span style={{ color: 'var(--status-green)', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                    <Wifi size={11} /> Engine Online
+                  </span>
+                )}
+                {backendOnline === false && (
+                  <span style={{ color: 'var(--status-red)', display: 'inline-flex', alignItems: 'center', gap: 3, fontWeight: 600 }}>
+                    <WifiOff size={11} /> Engine Offline
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -54,6 +132,18 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
         </div>
 
         <div className="modal-body">
+          {backendOnline === false && (
+            <div className="callout error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <div>
+                <strong>Local Relay engine is offline (port 3456).</strong> Live platform logins require the local
+                connector daemon to be running.
+              </div>
+              <button className="btn-secondary" onClick={() => void checkBackend()} style={{ flexShrink: 0 }}>
+                <RefreshCw size={13} /> Retry
+              </button>
+            </div>
+          )}
+
           <div className="platform-tabs">
             {PLATFORMS.map((p) => {
               const isConnected = connectors[p]?.state === 'connected';
@@ -61,7 +151,10 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                 <button
                   key={p}
                   className={`platform-tab ${tab === p ? 'active' : ''}`}
-                  onClick={() => setTab(p)}
+                  onClick={() => {
+                    setTab(p);
+                    setActionError(null);
+                  }}
                 >
                   <PlatformIcon platform={p} size={15} colored />
                   <span>{PLATFORM_META[p].shortName}</span>
@@ -71,7 +164,9 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
             })}
           </div>
 
-          {status?.error && <div className="callout error">{status.error}</div>}
+          {(actionError || status?.error) && (
+            <div className="callout error">{actionError || status?.error}</div>
+          )}
 
           {status?.state === 'connected' && (
             <div className="callout success" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -79,7 +174,7 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                 <strong>Connected as {status.accountName}</strong>
                 {status.accountHandle && <div style={{ fontSize: 12 }}>{status.accountHandle}</div>}
               </div>
-              <button className="btn-danger" onClick={() => void onDisconnect(tab)}>
+              <button className="btn-danger" onClick={() => void runDisconnect(tab)} disabled={busy}>
                 Disconnect
               </button>
             </div>
@@ -99,16 +194,23 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                   <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', textAlign: 'center' }}>
                     Open WhatsApp on your phone → <strong>Settings → Linked Devices → Link a Device</strong>
                   </div>
+                  <button
+                    className="btn-secondary"
+                    onClick={() => void runConnect('whatsapp')}
+                    disabled={busy}
+                  >
+                    <RefreshCw size={13} /> Regenerate QR Code
+                  </button>
                 </div>
               ) : (
-                <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <button
                     className="btn-primary"
-                    onClick={() => void onConnect('whatsapp')}
-                    disabled={status?.state === 'connecting'}
+                    onClick={() => void runConnect('whatsapp')}
+                    disabled={busy || status?.state === 'connecting'}
                   >
-                    {status?.state === 'connecting' && <Loader2 size={15} className="spin" />}
-                    Generate WhatsApp QR Code
+                    {(busy || status?.state === 'connecting') && <Loader2 size={15} className="spin" />}
+                    {status?.state === 'connecting' ? 'Generating QR Code…' : 'Generate WhatsApp QR Code'}
                   </button>
                 </div>
               )}
@@ -135,7 +237,8 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                   <div>
                     <button
                       className="btn-primary"
-                      onClick={() => void onConnect('telegram', { phoneCode: tgCode })}
+                      onClick={() => void runConnect('telegram', { phoneCode: tgCode })}
+                      disabled={busy}
                     >
                       Verify Code
                     </button>
@@ -153,7 +256,8 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                   <div>
                     <button
                       className="btn-primary"
-                      onClick={() => void onConnect('telegram', { password: tgPassword })}
+                      onClick={() => void runConnect('telegram', { password: tgPassword })}
+                      disabled={busy}
                     >
                       Submit Password
                     </button>
@@ -191,14 +295,16 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                   <div>
                     <button
                       className="btn-primary"
+                      disabled={busy}
                       onClick={() =>
-                        void onConnect('telegram', {
+                        void runConnect('telegram', {
                           apiId: Number(tgApiId),
                           apiHash: tgApiHash.trim(),
                           phoneNumber: tgPhone.trim(),
                         })
                       }
                     >
+                      {busy && <Loader2 size={15} className="spin" />}
                       Send Login Code
                     </button>
                   </div>
@@ -211,9 +317,9 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
           {tab === 'teams' && status?.state !== 'connected' && (
             <>
               <div className="callout">
-                <strong>Work / School Microsoft 365 Account:</strong> Many organizations block third-party Azure AD
-                app registrations. Choose <strong>Session Token</strong> if your IT blocks OAuth apps, or{' '}
-                <strong>Graph Device Code</strong> if your org permits user consent.
+                <strong>Work / School Microsoft 365 Account:</strong> Choose <strong>Session Token</strong> if your IT
+                blocks third-party Entra ID apps (auto-detects amer/emea/apac region), or{' '}
+                <strong>Microsoft Graph OAuth</strong> if your org permits user consent.
               </div>
 
               <div style={{ display: 'flex', gap: 8 }}>
@@ -234,7 +340,7 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
               {teamsMode === 'session_token' ? (
                 <>
                   <div className="field-group">
-                    <label className="field-label">Teams Chat Service URL (amer / emea / apac)</label>
+                    <label className="field-label">Teams Chat Service URL (auto-detects amer / emea / apac)</label>
                     <input
                       className="text-input"
                       value={chatServiceUrl}
@@ -256,14 +362,16 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                   <div>
                     <button
                       className="btn-primary"
+                      disabled={busy}
                       onClick={() =>
-                        void onConnect('teams', {
+                        void runConnect('teams', {
                           mode: 'session_token',
                           skypeToken,
                           chatServiceUrl,
                         })
                       }
                     >
+                      {busy && <Loader2 size={15} className="spin" />}
                       Connect Teams Work Account
                     </button>
                   </div>
@@ -307,14 +415,16 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
                       <div>
                         <button
                           className="btn-primary"
+                          disabled={busy}
                           onClick={() =>
-                            void onConnect('teams', {
+                            void runConnect('teams', {
                               mode: 'graph_device_code',
                               tenantId,
                               clientId,
                             })
                           }
                         >
+                          {busy && <Loader2 size={15} className="spin" />}
                           Start Microsoft Device Login
                         </button>
                       </div>
@@ -356,8 +466,10 @@ export function ConnectionsModal({ connectors, onConnect, onDisconnect, onClose 
               <div>
                 <button
                   className="btn-primary"
-                  onClick={() => void onConnect('linkedin', { liAt, jsessionId })}
+                  disabled={busy}
+                  onClick={() => void runConnect('linkedin', { liAt, jsessionId })}
                 >
+                  {busy && <Loader2 size={15} className="spin" />}
                   Connect LinkedIn
                 </button>
               </div>

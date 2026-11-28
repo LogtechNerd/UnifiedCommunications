@@ -3,7 +3,9 @@ import path from 'node:path';
 import fs from 'node:fs';
 import type { Conversation, Message, Platform, Reaction } from '../shared/types.js';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+export const DATA_DIR = process.env.RELAY_DATA_DIR
+  ? path.resolve(process.env.RELAY_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }

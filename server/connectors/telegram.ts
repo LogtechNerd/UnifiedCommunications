@@ -42,14 +42,14 @@ export class TelegramConnector extends BaseConnector {
     }
 
     const saved = loadConnectorConfig<TelegramSavedConfig>('telegram');
-    const apiId = payload?.apiId || saved?.apiId;
-    const apiHash = payload?.apiHash || saved?.apiHash;
-    const phoneNumber = payload?.phoneNumber;
+    const apiId = Number(payload?.apiId || saved?.apiId);
+    const apiHash = (payload?.apiHash || saved?.apiHash || '').trim();
+    const phoneNumber = (payload?.phoneNumber || '').trim();
 
-    if (!apiId || !apiHash) {
+    if (!apiId || Number.isNaN(apiId) || !apiHash) {
       this.setStatus({
         state: 'error',
-        error: 'Enter your Telegram API ID and API Hash from my.telegram.org.',
+        error: 'Enter a valid numeric Telegram API ID and API Hash from my.telegram.org.',
       });
       return;
     }
@@ -57,7 +57,7 @@ export class TelegramConnector extends BaseConnector {
     if (!saved?.sessionString && !phoneNumber) {
       this.setStatus({
         state: 'error',
-        error: 'Enter your phone number (with country code, e.g. +14155550199) to receive a login code.',
+        error: 'Enter your phone number in international format (e.g. +14155550199) to receive a login code.',
       });
       return;
     }
@@ -65,19 +65,20 @@ export class TelegramConnector extends BaseConnector {
     this.setStatus({ state: 'connecting', error: undefined });
 
     try {
+      // Explicit index.js subpaths required for Node 22 ESM compatibility
       const { TelegramClient } = await import('telegram');
-      const { StringSession } = await import('telegram/sessions');
-      const { NewMessage } = await import('telegram/events');
+      const { StringSession } = await import('telegram/sessions/index.js');
+      const { NewMessage } = await import('telegram/events/index.js');
 
       const stringSession = new StringSession(saved?.sessionString || '');
-      const client = new TelegramClient(stringSession, Number(apiId), apiHash, {
+      const client = new TelegramClient(stringSession, apiId, apiHash, {
         connectionRetries: 3,
       });
 
       this.client = client;
 
       await client.start({
-        phoneNumber: async () => phoneNumber || '',
+        phoneNumber: async () => phoneNumber,
         phoneCode: async () => {
           this.setStatus({ state: 'awaiting_code', error: undefined });
           return new Promise<string>((resolve) => {
@@ -96,7 +97,7 @@ export class TelegramConnector extends BaseConnector {
       });
 
       const sessionString = client.session.save() as unknown as string;
-      saveConnectorConfig('telegram', { apiId: Number(apiId), apiHash, sessionString });
+      saveConnectorConfig('telegram', { apiId, apiHash, sessionString });
 
       const me = (await client.getMe()) as any;
       const displayName = [me?.firstName, me?.lastName].filter(Boolean).join(' ') || 'Telegram User';
@@ -110,7 +111,7 @@ export class TelegramConnector extends BaseConnector {
         error: undefined,
       });
 
-      // Initial dialog sync (top 20 chats)
+      // Initial dialog sync (top 20 chats + recent messages)
       const dialogs = await client.getDialogs({ limit: 20 });
       for (const dialog of dialogs) {
         const chatId = String(dialog.id);
@@ -138,6 +139,21 @@ export class TelegramConnector extends BaseConnector {
           isDemo: false,
         };
         this.emit('conversation', conv);
+
+        if (lastMsg?.message) {
+          this.emit('message', {
+            id: `tg:${chatId}:${lastMsg.id}`,
+            conversationId: `tg:${chatId}`,
+            platform: 'telegram',
+            externalId: String(lastMsg.id),
+            senderId: lastMsg.out ? 'me' : String(lastMsg.senderId || chatId),
+            senderName: lastMsg.out ? 'You' : title,
+            isMe: Boolean(lastMsg.out),
+            body: lastMsg.message,
+            timestamp: new Date(lastMsg.date * 1000).toISOString(),
+            status: lastMsg.out ? 'sent' : 'delivered',
+          });
+        }
       }
 
       // Live incoming messages
@@ -174,6 +190,8 @@ export class TelegramConnector extends BaseConnector {
   }
 
   public async disconnect(): Promise<void> {
+    this.codeResolver = null;
+    this.passwordResolver = null;
     if (this.client) {
       try {
         await this.client.disconnect();

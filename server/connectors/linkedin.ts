@@ -36,8 +36,11 @@ export class LinkedInConnector extends BaseConnector {
 
   public async connect(payload?: ConnectPayload): Promise<void> {
     const saved = loadConnectorConfig<LinkedInSavedConfig>('linkedin');
-    const liAt = payload?.liAt?.trim() || saved?.liAt;
-    const jsessionId = payload?.jsessionId?.trim() || saved?.jsessionId;
+    const liAt = (payload?.liAt || saved?.liAt || '').trim().replace(/^li_at=/i, '').replace(/^"|"$/g, '');
+    const jsessionId = (payload?.jsessionId || saved?.jsessionId || '')
+      .trim()
+      .replace(/^JSESSIONID=/i, '')
+      .replace(/^"|"$/g, '');
 
     if (!liAt || !jsessionId) {
       this.setStatus({

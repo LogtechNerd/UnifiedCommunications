@@ -25,6 +25,15 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  checkHealth: async (): Promise<boolean> => {
+    try {
+      const res = await fetch(`${API_BASE}/health`);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
+
   getConversations: async (includeArchived = false): Promise<Conversation[]> => {
     try {
       return await jsonFetch<Conversation[]>(`/conversations?archived=${includeArchived}`);

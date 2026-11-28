@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import { BaseConnector } from './base.js';
+import { DATA_DIR } from '../db.js';
 import type { Conversation, Message } from '../../shared/types.js';
 
-const AUTH_DIR = path.resolve(process.cwd(), 'data', 'auth', 'whatsapp');
+const AUTH_DIR = path.join(DATA_DIR, 'auth', 'whatsapp');
 
 function initialsFrom(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -15,14 +16,26 @@ function initialsFrom(name: string): string {
 
 export class WhatsAppConnector extends BaseConnector {
   private sock: any = null;
+  private isManualDisconnect = false;
 
   constructor() {
     super('whatsapp');
   }
 
   public async connect(): Promise<void> {
-    if (this.status.state === 'connected' || this.status.state === 'connecting') return;
+    if (this.status.state === 'connected') return;
 
+    // Clean up any stale previous socket before starting fresh
+    if (this.sock) {
+      try {
+        this.sock.end(undefined);
+      } catch {
+        // Ignore
+      }
+      this.sock = null;
+    }
+
+    this.isManualDisconnect = false;
     this.setStatus({ state: 'connecting', error: undefined, qrDataUrl: undefined });
 
     try {
@@ -37,15 +50,16 @@ export class WhatsAppConnector extends BaseConnector {
         const latest = await fetchLatestBaileysVersion();
         version = latest.version;
       } catch {
-        // Fallback to bundled Baileys version if offline
+        // Fallback to bundled Baileys version
       }
 
       const sock = makeWASocket({
         auth: state,
         version,
         logger: pino({ level: 'silent' }) as any,
-        browser: ['Relay Desktop', 'macOS', '1.0.0'],
+        browser: ['Relay Desktop', 'Desktop', '1.0.0'],
         syncFullHistory: false,
+        markOnlineOnConnect: false,
       });
 
       this.sock = sock;
@@ -56,16 +70,23 @@ export class WhatsAppConnector extends BaseConnector {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
-          const qrDataUrl = await QRCode.toDataURL(qr, {
-            width: 240,
-            margin: 2,
-            color: { dark: '#111827', light: '#FFFFFF' },
-          });
-          this.setStatus({
-            state: 'awaiting_qr',
-            qrDataUrl,
-            error: undefined,
-          });
+          try {
+            const qrDataUrl = await QRCode.toDataURL(qr, {
+              width: 240,
+              margin: 2,
+              color: { dark: '#111827', light: '#FFFFFF' },
+            });
+            this.setStatus({
+              state: 'awaiting_qr',
+              qrDataUrl,
+              error: undefined,
+            });
+          } catch (qrErr: any) {
+            this.setStatus({
+              state: 'error',
+              error: `Failed to render QR code: ${qrErr?.message || qrErr}`,
+            });
+          }
         }
 
         if (connection === 'open') {
@@ -84,7 +105,18 @@ export class WhatsAppConnector extends BaseConnector {
         if (connection === 'close') {
           const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
           const loggedOut = statusCode === DisconnectReason?.loggedOut;
+          const restartRequired = statusCode === DisconnectReason?.restartRequired || statusCode === 515;
           this.sock = null;
+
+          if (this.isManualDisconnect) return;
+
+          // Baileys ALWAYS sends code 515 (restartRequired) immediately after QR scan completes!
+          if (restartRequired) {
+            this.setStatus({ state: 'connecting', qrDataUrl: undefined, error: undefined });
+            setTimeout(() => void this.connect(), 500);
+            return;
+          }
+
           if (loggedOut) {
             fs.rmSync(AUTH_DIR, { recursive: true, force: true });
             this.setStatus({
@@ -98,67 +130,53 @@ export class WhatsAppConnector extends BaseConnector {
             this.setStatus({
               state: 'disconnected',
               qrDataUrl: undefined,
-              error: 'Connection closed. Click Connect to retry.',
+              error: `WhatsApp connection closed (code ${statusCode ?? 'unknown'}). Click Generate QR Code to retry.`,
             });
           }
+        }
+      });
+
+      // Sync recent chats & messages when WhatsApp pushes initial history
+      sock.ev.on('messaging-history.set', (history: any) => {
+        const chats = history.chats || [];
+        for (const chat of chats.slice(0, 30)) {
+          const jid: string = chat.id;
+          if (!jid || jid === 'status@broadcast') continue;
+          const title = chat.name || chat.subject || jid.split('@')[0];
+          const conv: Conversation = {
+            id: `wa:${jid}`,
+            platform: 'whatsapp',
+            externalId: jid,
+            title,
+            subtitle: `WhatsApp · ${jid.split('@')[0]}`,
+            avatarInitials: initialsFrom(title),
+            avatarColor: '#1E8E5A',
+            isGroup: jid.endsWith('@g.us'),
+            isPinned: Boolean(chat.pinned),
+            isMuted: Boolean(chat.muteEndTime),
+            isArchived: Boolean(chat.archived),
+            unreadCount: chat.unreadCount || 0,
+            presence: 'online',
+            lastMessagePreview: '',
+            lastMessageAt: chat.conversationTimestamp
+              ? new Date(Number(chat.conversationTimestamp) * 1000).toISOString()
+              : new Date().toISOString(),
+            lastMessageIsMe: false,
+            isDemo: false,
+          };
+          this.emit('conversation', conv);
+        }
+
+        const msgs = history.messages || [];
+        for (const raw of msgs.slice(-80)) {
+          this.ingestRawMessage(raw);
         }
       });
 
       sock.ev.on('messages.upsert', (event: any) => {
         const messages = event.messages || [];
         for (const raw of messages) {
-          if (!raw.message || raw.key?.remoteJid === 'status@broadcast') continue;
-          const jid: string = raw.key.remoteJid;
-          const body =
-            raw.message.conversation ||
-            raw.message.extendedTextMessage?.text ||
-            raw.message.imageMessage?.caption ||
-            raw.message.videoMessage?.caption ||
-            '[Media message]';
-
-          const isMe = Boolean(raw.key.fromMe);
-          const isGroup = jid.endsWith('@g.us');
-          const pushName = raw.pushName || jid.split('@')[0];
-          const convId = `wa:${jid}`;
-          const timestamp = raw.messageTimestamp
-            ? new Date(Number(raw.messageTimestamp) * 1000).toISOString()
-            : new Date().toISOString();
-
-          const conv: Conversation = {
-            id: convId,
-            platform: 'whatsapp',
-            externalId: jid,
-            title: isGroup ? `WhatsApp Group (${jid.slice(0, 8)})` : pushName,
-            subtitle: `WhatsApp · ${jid.split('@')[0]}`,
-            avatarInitials: initialsFrom(pushName),
-            avatarColor: '#1E8E5A',
-            isGroup,
-            isPinned: false,
-            isMuted: false,
-            isArchived: false,
-            unreadCount: isMe ? 0 : 1,
-            presence: 'online',
-            lastMessagePreview: body,
-            lastMessageAt: timestamp,
-            lastMessageIsMe: isMe,
-            isDemo: false,
-          };
-
-          const msg: Message = {
-            id: `wa:${raw.key.id}`,
-            conversationId: convId,
-            platform: 'whatsapp',
-            externalId: raw.key.id,
-            senderId: isMe ? 'me' : raw.key.participant || jid,
-            senderName: isMe ? 'You' : pushName,
-            isMe,
-            body,
-            timestamp,
-            status: isMe ? 'sent' : 'delivered',
-          };
-
-          this.emit('conversation', conv);
-          this.emit('message', msg);
+          this.ingestRawMessage(raw);
         }
       });
     } catch (err: any) {
@@ -169,12 +187,75 @@ export class WhatsAppConnector extends BaseConnector {
     }
   }
 
+  private ingestRawMessage(raw: any): void {
+    if (!raw?.message || raw.key?.remoteJid === 'status@broadcast') return;
+    const jid: string = raw.key.remoteJid;
+    if (!jid) return;
+
+    const body =
+      raw.message.conversation ||
+      raw.message.extendedTextMessage?.text ||
+      raw.message.imageMessage?.caption ||
+      raw.message.videoMessage?.caption ||
+      raw.message.documentMessage?.caption ||
+      '[Media message]';
+
+    const isMe = Boolean(raw.key.fromMe);
+    const isGroup = jid.endsWith('@g.us');
+    const pushName = raw.pushName || jid.split('@')[0];
+    const convId = `wa:${jid}`;
+    const timestamp = raw.messageTimestamp
+      ? new Date(Number(raw.messageTimestamp) * 1000).toISOString()
+      : new Date().toISOString();
+
+    const conv: Conversation = {
+      id: convId,
+      platform: 'whatsapp',
+      externalId: jid,
+      title: isGroup ? `WhatsApp Group (${jid.slice(0, 8)})` : pushName,
+      subtitle: `WhatsApp · ${jid.split('@')[0]}`,
+      avatarInitials: initialsFrom(pushName),
+      avatarColor: '#1E8E5A',
+      isGroup,
+      isPinned: false,
+      isMuted: false,
+      isArchived: false,
+      unreadCount: isMe ? 0 : 1,
+      presence: 'online',
+      lastMessagePreview: body,
+      lastMessageAt: timestamp,
+      lastMessageIsMe: isMe,
+      isDemo: false,
+    };
+
+    const msg: Message = {
+      id: `wa:${raw.key.id}`,
+      conversationId: convId,
+      platform: 'whatsapp',
+      externalId: raw.key.id,
+      senderId: isMe ? 'me' : raw.key.participant || jid,
+      senderName: isMe ? 'You' : pushName,
+      isMe,
+      body,
+      timestamp,
+      status: isMe ? 'sent' : 'delivered',
+    };
+
+    this.emit('conversation', conv);
+    this.emit('message', msg);
+  }
+
   public async disconnect(): Promise<void> {
+    this.isManualDisconnect = true;
     if (this.sock) {
       try {
         await this.sock.logout();
       } catch {
-        // Ignore if already closed
+        try {
+          this.sock.end(undefined);
+        } catch {
+          // Ignore
+        }
       }
       this.sock = null;
     }

@@ -209,6 +209,17 @@ export function App() {
     setShowDrawer(false);
   };
 
+  const handleRefreshConnectors = useCallback(async () => {
+    try {
+      const statuses = await api.getConnectors();
+      const map = { ...DEFAULT_CONNECTORS };
+      for (const s of statuses) map[s.platform] = s;
+      setConnectors(map);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   const handleConnect = async (platform: Platform, payload?: ConnectPayload) => {
     const status = await api.connectPlatform(platform, payload);
     setConnectors((prev) => ({ ...prev, [platform]: status }));
@@ -269,6 +280,7 @@ export function App() {
           connectors={connectors}
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
+          onRefreshConnectors={handleRefreshConnectors}
           onClose={() => setShowConnections(false)}
         />
       )}
