@@ -62,15 +62,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.2.1
-          releaseName: 'Relay v0.2.1 (Windows — Fixed Embedded Engine Launch)'
+          tagName: v0.2.2
+          releaseName: 'Relay v0.2.2 (Windows — Telegram & Bundled Engine Fix)'
           releaseBody: |
-            ## Relay v0.2.1 — Unified Messaging Desktop App
+            ## Relay v0.2.2 — Unified Messaging Desktop App
 
-            ### What's Fixed in v0.2.1
-            - **Fixed Windows `Engine Offline` bug**: Stripped Tauri v2's `\\?\` Windows verbatim path prefix before launching embedded `node.exe` + `server.cjs`, added `current_exe()` fallback path resolution, and added `--experimental-sqlite` flag.
-            - **Built-in Engine Diagnostics & Restart**: Clicking **Retry** in *Platform Connections* now restarts the embedded engine and displays diagnostic logs if needed.
-            - **CI Smoke-Tested on Windows**: Verified `node.exe --experimental-sqlite server.cjs` starts and responds on `http://127.0.0.1:3456/api/health` on `windows-latest` before packaging.
+            ### What's Fixed in v0.2.2
+            - **Fixed Telegram `Cannot find module 'bufferutil'` error**: Aliased `bufferutil` and `utf-8-validate` to their pure-JS fallbacks inside the bundled `server.cjs` so GramJS (`telegram`) works out of the box on Windows without native C++ addons.
 
             Download and run either installer below to test on Windows:
             - **`.exe` (NSIS Setup)** — recommended quick installer

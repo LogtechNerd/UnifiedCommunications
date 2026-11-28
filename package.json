@@ -7,7 +7,7 @@
     "dev": "concurrently -n server,web -c cyan,blue \"npm run dev:server\" \"npm run dev:web\"",
     "dev:server": "tsx watch server/index.ts",
     "dev:web": "vite",
-    "build:server": "esbuild server/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=src-tauri/resources/server.cjs --external:node:sqlite --external:bufferutil --external:utf-8-validate --external:jimp --external:sharp",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=src-tauri/resources/server.cjs --external:node:sqlite --external:jimp --external:sharp --alias:bufferutil=./node_modules/bufferutil/fallback.js --alias:utf-8-validate=./node_modules/utf-8-validate/fallback.js",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
