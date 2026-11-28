@@ -1,18 +1,15 @@
-import { Inbox, Moon, Plug, Search, Settings, Sun } from 'lucide-react';
-import type { ConnectorStatus, EnabledPlatforms, Platform } from '../../shared/types';
-import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
-
-const PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
+import { Moon, Search, Settings, Sun } from 'lucide-react';
+import type { EnabledPlatforms, Platform } from '../types';
+import { ALL_PLATFORMS, PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
 interface Props {
-  activePlatform: Platform | 'all';
+  activePlatform: Platform | null;
   enabledPlatforms: EnabledPlatforms;
-  onSelectPlatform: (p: Platform | 'all') => void;
-  unreadByPlatform: Record<Platform | 'all', number>;
-  connectors: Record<Platform, ConnectorStatus>;
+  loadedPlatforms: Platform[];
+  unreadByPlatform: Record<Platform, number>;
   theme: 'light' | 'dark';
+  onSelectPlatform: (p: Platform) => void;
   onToggleTheme: () => void;
-  onOpenConnections: () => void;
   onOpenSettings: () => void;
   onOpenPalette: () => void;
 }
@@ -20,50 +17,44 @@ interface Props {
 export function SidebarRail({
   activePlatform,
   enabledPlatforms,
-  onSelectPlatform,
+  loadedPlatforms,
   unreadByPlatform,
-  connectors,
   theme,
+  onSelectPlatform,
   onToggleTheme,
-  onOpenConnections,
   onOpenSettings,
   onOpenPalette,
 }: Props) {
-  const visiblePlatforms = PLATFORMS.filter((platform) => enabledPlatforms[platform]);
+  const visiblePlatforms = ALL_PLATFORMS.filter((p) => enabledPlatforms[p]);
 
   return (
-    <nav className="sidebar-rail" aria-label="Platforms">
+    <nav className="sidebar-rail" aria-label="Communication Platforms">
       <div className="brand-mark" title="Relay">
         R
       </div>
 
-      <button
-        id="rail-all-inbox"
-        className={`rail-btn ${activePlatform === 'all' ? 'active' : ''}`}
-        onClick={() => onSelectPlatform('all')}
-        title="Unified Inbox"
-      >
-        <Inbox size={20} strokeWidth={1.9} />
-        {unreadByPlatform.all > 0 && <span className="rail-badge">{unreadByPlatform.all}</span>}
-      </button>
+      <div className="rail-divider" />
 
-      {visiblePlatforms.length > 0 && <div className="rail-divider" />}
-
-      {visiblePlatforms.map((platform) => {
+      {visiblePlatforms.map((platform, idx) => {
         const isActive = activePlatform === platform;
+        const isLoaded = loadedPlatforms.includes(platform);
         const unread = unreadByPlatform[platform] || 0;
-        const connected = connectors[platform]?.state === 'connected';
+        const meta = PLATFORM_META[platform];
+
         return (
           <button
             key={platform}
             id={`rail-platform-${platform}`}
             className={`rail-btn ${isActive ? 'active' : ''}`}
             onClick={() => onSelectPlatform(platform)}
-            title={`${PLATFORM_META[platform].name}${connected ? ' (Connected)' : ' (Not connected)'}`}
+            title={`${meta.name} (Ctrl+${idx + 1})${isLoaded ? ' · Running' : ''}`}
           >
-            <PlatformIcon platform={platform} size={20} colored={isActive} />
-            {unread > 0 && <span className="rail-badge">{unread}</span>}
-            {connected && <span className="rail-status-dot" />}
+            {isActive && <span className="rail-active-pill" />}
+            <PlatformIcon platform={platform} size={21} colored={isActive || isLoaded} />
+            {unread > 0 && (
+              <span className="rail-badge">{unread > 99 ? '99+' : unread}</span>
+            )}
+            {isLoaded && unread === 0 && <span className="rail-status-dot" />}
           </button>
         );
       })}
@@ -74,25 +65,16 @@ export function SidebarRail({
         id="rail-search"
         className="rail-btn"
         onClick={onOpenPalette}
-        title="Quick Switcher (⌘K)"
+        title="Quick Switcher (Ctrl+K)"
       >
         <Search size={19} strokeWidth={1.9} />
-      </button>
-
-      <button
-        id="rail-connections"
-        className="rail-btn"
-        onClick={onOpenConnections}
-        title="Manage Platform Connections"
-      >
-        <Plug size={19} strokeWidth={1.9} />
       </button>
 
       <button
         id="rail-settings"
         className="rail-btn"
         onClick={onOpenSettings}
-        title="Options"
+        title="Options & Platforms"
       >
         <Settings size={19} strokeWidth={1.9} />
       </button>

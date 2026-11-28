@@ -1,23 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, Plug, Search, Settings, Sun } from 'lucide-react';
-import type { Conversation } from '../../shared/types';
-import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
+import { Moon, RotateCw, Search, Settings, Sun } from 'lucide-react';
+import type { EnabledPlatforms, Platform } from '../types';
+import { ALL_PLATFORMS, PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
 interface Props {
-  conversations: Conversation[];
+  enabledPlatforms: EnabledPlatforms;
+  activePlatform: Platform | null;
+  unreadByPlatform: Record<Platform, number>;
   theme: 'light' | 'dark';
-  onSelectConversation: (conv: Conversation) => void;
-  onOpenConnections: () => void;
+  onSelectPlatform: (p: Platform) => void;
+  onReloadActive: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
   onClose: () => void;
 }
 
 export function CommandPalette({
-  conversations,
+  enabledPlatforms,
+  activePlatform,
+  unreadByPlatform,
   theme,
-  onSelectConversation,
-  onOpenConnections,
+  onSelectPlatform,
+  onReloadActive,
   onOpenSettings,
   onToggleTheme,
   onClose,
@@ -35,12 +39,10 @@ export function CommandPalette({
   }, [onClose]);
 
   const q = query.trim().toLowerCase();
-  const filtered = conversations.filter(
-    (c) =>
-      !q ||
-      c.title.toLowerCase().includes(q) ||
-      c.platform.toLowerCase().includes(q) ||
-      c.lastMessagePreview.toLowerCase().includes(q)
+  const visiblePlatforms = ALL_PLATFORMS.filter(
+    (p) =>
+      enabledPlatforms[p] &&
+      (!q || PLATFORM_META[p].name.toLowerCase().includes(q) || p.includes(q))
   );
 
   return (
@@ -51,74 +53,59 @@ export function CommandPalette({
           <input
             ref={inputRef}
             className="palette-input"
-            placeholder="Jump to a conversation, person, or action…"
+            placeholder="Switch to WhatsApp, Telegram, Teams, LinkedIn…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          <span className="kbd-hint" style={{ position: 'static' }}>
-            ESC
-          </span>
+          <span className="kbd-hint">ESC</span>
         </div>
 
         <div className="palette-results">
-          <div className="conv-section-label">Conversations</div>
-          {filtered.length === 0 ? (
-            <div style={{ padding: '8px 11px', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-              No matching conversations
-            </div>
-          ) : (
-            filtered.slice(0, 7).map((conv) => (
+          <div className="section-label">Platforms</div>
+          {visiblePlatforms.map((platform, idx) => {
+            const meta = PLATFORM_META[platform];
+            const unread = unreadByPlatform[platform] || 0;
+            return (
               <button
-                key={conv.id}
-                className="palette-item"
+                key={platform}
+                className={`palette-item ${activePlatform === platform ? 'highlighted' : ''}`}
                 onClick={() => {
-                  onSelectConversation(conv);
+                  onSelectPlatform(platform);
                   onClose();
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                  <div className="avatar avatar-sm" style={{ background: conv.avatarColor }}>
-                    {conv.avatarInitials}
-                  </div>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{conv.title}</div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: 'var(--text-secondary)',
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        maxWidth: 360,
-                      }}
-                    >
-                      {conv.lastMessagePreview}
-                    </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <PlatformIcon platform={platform} size={18} colored />
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{meta.name}</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{meta.url}</div>
                   </div>
                 </div>
-                <span className="platform-chip">
-                  <PlatformIcon platform={conv.platform} size={11} colored />
-                  {PLATFORM_META[conv.platform].shortName}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {unread > 0 && <span className="unread-pill">{unread}</span>}
+                  <span className="kbd-hint">Ctrl+{idx + 1}</span>
+                </div>
               </button>
-            ))
-          )}
+            );
+          })}
 
-          <div className="conv-section-label" style={{ marginTop: 6 }}>
+          <div className="section-label" style={{ marginTop: 8 }}>
             Actions
           </div>
-          <button
-            className="palette-item"
-            onClick={() => {
-              onClose();
-              onOpenConnections();
-            }}
-          >
-            <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
-              <Plug size={15} color="var(--accent)" />
-              Manage Platform Connections
-            </span>
-          </button>
+          {activePlatform && (
+            <button
+              className="palette-item"
+              onClick={() => {
+                onClose();
+                onReloadActive();
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
+                <RotateCw size={15} color="var(--accent)" />
+                Reload {PLATFORM_META[activePlatform].name}
+              </span>
+            </button>
+          )}
           <button
             className="palette-item"
             onClick={() => {
@@ -128,7 +115,7 @@ export function CommandPalette({
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
               <Settings size={15} color="var(--accent)" />
-              Options &amp; Visible Platforms
+              Options &amp; Platform Visibility
             </span>
           </button>
           <button

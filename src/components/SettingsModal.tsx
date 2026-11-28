@@ -1,51 +1,34 @@
-import { useEffect } from 'react';
-import { Moon, Plug, SlidersHorizontal, Sun, X } from 'lucide-react';
-import type { ConnectorStatus, EnabledPlatforms, Platform } from '../../shared/types';
-import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
-
-const PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
+import { Power, RotateCw, SlidersHorizontal, X } from 'lucide-react';
+import type { EnabledPlatforms, Platform } from '../types';
+import { ALL_PLATFORMS, PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
 interface Props {
   enabledPlatforms: EnabledPlatforms;
-  connectors: Record<Platform, ConnectorStatus>;
-  theme: 'light' | 'dark';
+  loadedPlatforms: Platform[];
   onTogglePlatform: (platform: Platform) => void;
-  onEnableAllPlatforms: () => void;
-  onToggleTheme: () => void;
-  onOpenConnections: () => void;
+  onReloadPlatform: (platform: Platform) => void;
+  onHibernatePlatform: (platform: Platform) => void;
   onClose: () => void;
 }
 
 export function SettingsModal({
   enabledPlatforms,
-  connectors,
-  theme,
+  loadedPlatforms,
   onTogglePlatform,
-  onEnableAllPlatforms,
-  onToggleTheme,
-  onOpenConnections,
+  onReloadPlatform,
+  onHibernatePlatform,
   onClose,
 }: Props) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  const visibleCount = PLATFORMS.filter((p) => enabledPlatforms[p]).length;
-
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Options">
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <SlidersHorizontal size={19} color="var(--accent)" />
+            <SlidersHorizontal size={18} color="var(--accent)" />
             <div>
               <h2>Options</h2>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Choose which messaging tools are displayed in Relay.
+                Choose which web apps appear in your sidebar and manage background tabs.
               </div>
             </div>
           </div>
@@ -55,99 +38,67 @@ export function SettingsModal({
         </div>
 
         <div className="modal-body">
-          <div className="settings-section">
-            <div className="settings-section-header">
-              <div>
-                <div className="info-section-title" style={{ marginBottom: 2 }}>
-                  Visible Platforms
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  {visibleCount} of {PLATFORMS.length} tools visible in the sidebar &amp; unified inbox.
-                </div>
-              </div>
-              {visibleCount < PLATFORMS.length && (
-                <button type="button" className="btn-link" onClick={onEnableAllPlatforms}>
-                  Show all
-                </button>
-              )}
-            </div>
+          <div className="settings-list">
+            {ALL_PLATFORMS.map((platform) => {
+              const meta = PLATFORM_META[platform];
+              const enabled = enabledPlatforms[platform];
+              const running = loadedPlatforms.includes(platform);
 
-            <div className="settings-list">
-              {PLATFORMS.map((platform) => {
-                const enabled = enabledPlatforms[platform];
-                const status = connectors[platform];
-                const isConnected = status?.state === 'connected';
-                const statusText = isConnected
-                  ? `Connected${status.accountName ? ` as ${status.accountName}` : ''}`
-                  : 'Not connected';
-
-                return (
-                  <div key={platform} className="settings-row">
-                    <div className="settings-row-left">
-                      <PlatformIcon platform={platform} size={20} colored={enabled} />
-                      <div style={{ minWidth: 0 }}>
-                        <div className="settings-row-title">{PLATFORM_META[platform].name}</div>
-                        <div className="settings-row-sub">
-                          <span style={{ color: isConnected ? 'var(--status-green)' : undefined }}>
-                            {statusText}
-                          </span>
-                          {!enabled && ' · Hidden'}
-                        </div>
-                      </div>
+              return (
+                <div key={platform} className="settings-row">
+                  <div className="settings-row-info">
+                    <div className="settings-icon-box">
+                      <PlatformIcon platform={platform} size={18} colored />
                     </div>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="settings-row-title">{meta.name}</span>
+                        {running && <span className="status-pill-running">Running</span>}
+                      </div>
+                      <div className="settings-row-desc">{meta.description}</div>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {running && (
+                      <>
+                        <button
+                          className="icon-btn"
+                          onClick={() => onReloadPlatform(platform)}
+                          title={`Reload ${meta.shortName}`}
+                        >
+                          <RotateCw size={14} />
+                        </button>
+                        <button
+                          className="icon-btn"
+                          onClick={() => onHibernatePlatform(platform)}
+                          title={`Sleep ${meta.shortName} to free memory`}
+                        >
+                          <Power size={14} />
+                        </button>
+                      </>
+                    )}
 
                     <button
                       type="button"
                       role="switch"
                       aria-checked={enabled}
-                      aria-label={`Display ${PLATFORM_META[platform].name}`}
                       className={`toggle-switch ${enabled ? 'on' : ''}`}
                       onClick={() => onTogglePlatform(platform)}
+                      title={enabled ? `Hide ${meta.name}` : `Show ${meta.name}`}
                     >
                       <span className="toggle-thumb" />
                     </button>
                   </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="settings-section">
-            <div className="info-section-title">Appearance</div>
-            <div className="settings-list">
-              <div className="settings-row">
-                <div className="settings-row-left">
-                  {theme === 'light' ? <Sun size={18} /> : <Moon size={18} />}
-                  <div>
-                    <div className="settings-row-title">Theme</div>
-                    <div className="settings-row-sub">
-                      Currently using {theme === 'light' ? 'Light' : 'Dark'} mode
-                    </div>
-                  </div>
                 </div>
-                <button type="button" className="btn-secondary" onClick={onToggleTheme}>
-                  {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
-                  Switch to {theme === 'light' ? 'Dark' : 'Light'}
-                </button>
-              </div>
-            </div>
+              );
+            })}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => {
-                onClose();
-                onOpenConnections();
-              }}
-            >
-              <Plug size={14} />
-              Manage Platform Connections
-            </button>
-            <button type="button" className="btn-primary" onClick={onClose}>
-              Done
-            </button>
+          <div className="callout">
+            <strong>Keyboard Shortcuts:</strong> Press <code>Ctrl+1</code> through <code>Ctrl+4</code> to jump
+            instantly between platforms, <code>Ctrl+K</code> for the Quick Switcher, and <code>Ctrl+R</code> to reload
+            the active app. Your login sessions are persisted locally per app.
           </div>
         </div>
       </div>

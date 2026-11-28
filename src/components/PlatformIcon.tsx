@@ -1,13 +1,39 @@
-import type { Platform } from '../../shared/types';
+import type { Platform } from '../types';
+
+export const ALL_PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
 
 export const PLATFORM_META: Record<
   Platform,
-  { name: string; shortName: string; color: string }
+  { name: string; shortName: string; color: string; url: string; description: string }
 > = {
-  whatsapp: { name: 'WhatsApp', shortName: 'WhatsApp', color: '#1FA855' },
-  telegram: { name: 'Telegram', shortName: 'Telegram', color: '#0088CC' },
-  teams: { name: 'Microsoft Teams', shortName: 'Teams', color: '#5B62D6' },
-  linkedin: { name: 'LinkedIn', shortName: 'LinkedIn', color: '#0A66C2' },
+  whatsapp: {
+    name: 'WhatsApp',
+    shortName: 'WhatsApp',
+    color: '#1FA855',
+    url: 'https://web.whatsapp.com',
+    description: 'Full WhatsApp Web with history, media, voice notes & calls',
+  },
+  telegram: {
+    name: 'Telegram',
+    shortName: 'Telegram',
+    color: '#0088CC',
+    url: 'https://web.telegram.org/a/',
+    description: 'Telegram Web A with folders, channels, media & instant sync',
+  },
+  teams: {
+    name: 'Microsoft Teams',
+    shortName: 'Teams',
+    color: '#5B62D6',
+    url: 'https://teams.microsoft.com',
+    description: 'Work & school Microsoft 365 Teams with SSO, meetings & calling',
+  },
+  linkedin: {
+    name: 'LinkedIn',
+    shortName: 'LinkedIn',
+    color: '#0A66C2',
+    url: 'https://www.linkedin.com/messaging/',
+    description: 'LinkedIn Messaging, InMail & connection notifications',
+  },
 };
 
 interface Props {
@@ -16,7 +42,7 @@ interface Props {
   colored?: boolean;
 }
 
-export function PlatformIcon({ platform, size = 16, colored = false }: Props) {
+export function PlatformIcon({ platform, size = 18, colored = false }: Props) {
   const fill = colored ? PLATFORM_META[platform].color : 'currentColor';
 
   switch (platform) {
@@ -64,16 +90,4 @@ export function PlatformIcon({ platform, size = 16, colored = false }: Props) {
         </svg>
       );
   }
-}
-
-export function PlatformMicroBadge({ platform }: { platform: Platform }) {
-  return (
-    <span
-      className="platform-micro-badge"
-      style={{ background: PLATFORM_META[platform].color }}
-      title={PLATFORM_META[platform].name}
-    >
-      <PlatformIcon platform={platform} size={10} />
-    </span>
-  );
 }
