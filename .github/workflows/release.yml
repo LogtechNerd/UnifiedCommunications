@@ -62,15 +62,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.3.0
-          releaseName: 'Relay v0.3.0 (Windows — Platform Options, Message Deletion & Clean Start)'
+          tagName: v0.3.1
+          releaseName: 'Relay v0.3.1 (Windows — Real-Time WhatsApp Sync Fix)'
           releaseBody: |
-            ## Relay v0.3.0 — Unified Messaging Desktop App
+            ## Relay v0.3.1 — Unified Messaging Desktop App
 
-            ### What's New in v0.3.0
-            - **Platform Visibility Options**: Toggle unused messaging tools (WhatsApp, Telegram, Microsoft Teams, LinkedIn) on or off in Options or Platform Connections so only the tools you use appear in the sidebar, inbox, and Quick Switcher (`⌘K`).
-            - **Message & Thread Deletion**: Hover any message to delete it (with inline confirmation and best-effort remote delete on connected platforms), or delete local conversation threads from the info drawer.
-            - **Clean Start (No Placeholder Data)**: Removed bundled demo conversations/messages and automatically purge any legacy demo rows from existing local databases on startup.
+            ### What's Fixed in v0.3.1
+            - **Baileys v7 LID / Phone-Number JID Normalization**: Incoming live WhatsApp messages arriving with `@lid` JIDs now map cleanly to the same conversation thread as `@s.whatsapp.net` chats instead of splitting or getting missed.
+            - **Disappearing / Wrapped Message Support**: Unwraps `ephemeralMessage`, `viewOnceMessage`, `editedMessage`, and `deviceSentMessage` payloads while filtering out silent encryption/protocol packets.
+            - **Signal Decryption Retries (`getMessage`)**: Added SQLite-backed `getMessage` callback so Baileys can retry decrypting incoming messages when Signal sessions re-key.
+            - **Auto-Reconnect on Startup & Network Drops**: Automatically restores saved WhatsApp sessions when Relay launches and reconnects with exponential backoff after sleep/wake or network drops.
+            - **Live UI Sync & Keepalive**: Added 25s WebSocket ping keepalive, chronological sorting of incoming messages, and automatic active-thread refresh on reconnect.
 
             Download and run either installer below to test on Windows:
             - **`.exe` (NSIS Setup)** — recommended quick installer

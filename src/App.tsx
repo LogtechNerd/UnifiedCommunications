@@ -148,6 +148,11 @@ export function App() {
     })();
   }, [selectedId]);
 
+  const selectedIdRef = useRef<string | null>(selectedId);
+  useEffect(() => {
+    selectedIdRef.current = selectedId;
+  }, [selectedId]);
+
   // Real-time WebSocket subscription
   useEffect(() => {
     const disconnect = createRealtimeSocket(
@@ -156,9 +161,17 @@ export function App() {
           const msg = event.payload;
           setMessagesByConv((prev) => {
             const existing = prev[msg.conversationId] || [];
-            if (existing.some((m) => m.id === msg.id)) return prev;
-            return { ...prev, [msg.conversationId]: [...existing, msg] };
+            if (existing.some((m) => m.id === msg.id || (msg.externalId && m.externalId === msg.externalId))) {
+              return prev;
+            }
+            const next = [...existing, msg].sort(
+              (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+            );
+            return { ...prev, [msg.conversationId]: next };
           });
+          if (selectedIdRef.current === msg.conversationId && !msg.isMe) {
+            void api.updateConversation(msg.conversationId, { unreadCount: 0 }).catch(() => {});
+          }
         } else if (event.type === 'message:updated') {
           const msg = event.payload;
           setMessagesByConv((prev) => {
@@ -179,7 +192,10 @@ export function App() {
             };
           });
         } else if (event.type === 'conversation:updated') {
-          const updated = event.payload;
+          const updated =
+            selectedIdRef.current === event.payload.id
+              ? { ...event.payload, unreadCount: 0 }
+              : event.payload;
           setConversations((prev) => {
             const exists = prev.some((c) => c.id === updated.id);
             const next = exists
@@ -212,6 +228,12 @@ export function App() {
       },
       () => {
         void refreshData();
+        if (selectedIdRef.current) {
+          const activeId = selectedIdRef.current;
+          void api.getMessages(activeId).then((msgs) => {
+            setMessagesByConv((prev) => ({ ...prev, [activeId]: msgs }));
+          });
+        }
       }
     );
     return disconnect;

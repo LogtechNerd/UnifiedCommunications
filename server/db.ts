@@ -139,13 +139,28 @@ export function upsertConversation(conv: Conversation): void {
       last_message_preview, last_message_at, last_message_is_me, participants_count, is_demo
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
-      title = excluded.title,
+      title = CASE
+        WHEN excluded.title != '' AND excluded.title NOT GLOB '[0-9]*' THEN excluded.title
+        WHEN conversations.title = '' OR conversations.title GLOB '[0-9]*' THEN excluded.title
+        ELSE conversations.title
+      END,
       subtitle = COALESCE(excluded.subtitle, conversations.subtitle),
       presence = COALESCE(excluded.presence, conversations.presence),
-      last_message_preview = excluded.last_message_preview,
-      last_message_at = excluded.last_message_at,
-      last_message_is_me = excluded.last_message_is_me,
-      unread_count = excluded.unread_count
+      last_message_preview = CASE
+        WHEN excluded.last_message_preview != '' AND excluded.last_message_at >= conversations.last_message_at
+          THEN excluded.last_message_preview
+        ELSE conversations.last_message_preview
+      END,
+      last_message_at = CASE
+        WHEN excluded.last_message_at >= conversations.last_message_at
+          THEN excluded.last_message_at
+        ELSE conversations.last_message_at
+      END,
+      last_message_is_me = CASE
+        WHEN excluded.last_message_at >= conversations.last_message_at
+          THEN excluded.last_message_is_me
+        ELSE conversations.last_message_is_me
+      END
   `).run(
     conv.id,
     conv.platform,
@@ -240,7 +255,16 @@ export function deleteConversation(conversationId: string): boolean {
   return true;
 }
 
+export function getMessageByExternalId(externalId: string): Message | undefined {
+  const row = db
+    .prepare(`SELECT * FROM messages WHERE external_id = ? LIMIT 1`)
+    .get(externalId) as Record<string, unknown> | undefined;
+  return row ? rowToMessage(row) : undefined;
+}
+
 export function insertMessage(msg: Message): void {
+  const existed = Boolean(getMessage(msg.id));
+
   db.prepare(`
     INSERT OR REPLACE INTO messages (
       id, conversation_id, platform, external_id, sender_id, sender_name,
@@ -263,15 +287,20 @@ export function insertMessage(msg: Message): void {
     msg.reactions ? JSON.stringify(msg.reactions) : null
   );
 
-  // Keep conversation preview & timestamp in sync
+  // Keep conversation preview & timestamp in sync without regressing to older history messages
   const conv = getConversation(msg.conversationId);
   if (conv) {
-    const newUnread = msg.isMe ? conv.unreadCount : conv.unreadCount + 1;
-    db.prepare(`
-      UPDATE conversations
-      SET last_message_preview = ?, last_message_at = ?, last_message_is_me = ?, unread_count = ?
-      WHERE id = ?
-    `).run(msg.body, msg.timestamp, msg.isMe ? 1 : 0, newUnread, msg.conversationId);
+    const isNewer = !conv.lastMessageAt || msg.timestamp >= conv.lastMessageAt;
+    const newUnread = !existed && !msg.isMe ? conv.unreadCount + 1 : conv.unreadCount;
+    if (isNewer) {
+      db.prepare(`
+        UPDATE conversations
+        SET last_message_preview = ?, last_message_at = ?, last_message_is_me = ?, unread_count = ?
+        WHERE id = ?
+      `).run(msg.body, msg.timestamp, msg.isMe ? 1 : 0, newUnread, msg.conversationId);
+    } else if (newUnread !== conv.unreadCount) {
+      db.prepare(`UPDATE conversations SET unread_count = ? WHERE id = ?`).run(newUnread, msg.conversationId);
+    }
   }
 }
 

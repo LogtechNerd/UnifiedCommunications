@@ -261,6 +261,22 @@ app.post('/api/connectors/:platform/disconnect', async (req, res) => {
   res.json(connector.getStatus());
 });
 
+// Keep WebSocket connections alive on Windows WebView2
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.ping();
+    }
+  }
+}, 25_000);
+
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[Relay Backend] Listening on http://127.0.0.1:${PORT} (WebSocket at /ws)`);
+
+  // Automatically restore saved WhatsApp session on app launch so messages stream immediately
+  const wa = connectors.whatsapp as WhatsAppConnector;
+  if (wa.hasSavedSession()) {
+    console.log('[Relay Backend] Restoring saved WhatsApp session...');
+    void wa.connect();
+  }
 });
