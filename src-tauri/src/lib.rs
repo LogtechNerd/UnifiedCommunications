@@ -204,7 +204,7 @@ fn ensure_service_webview(app: &AppHandle, service_id: &str) -> Result<(), Strin
     let app_handle = app.clone();
     let svc_name = service_id.to_string();
 
-    let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
         .data_directory(data_dir)
         .on_document_title_changed(move |_webview, title| {
             let count = parse_unread_from_title(&title);
@@ -217,6 +217,13 @@ fn ensure_service_webview(app: &AppHandle, service_id: &str) -> Result<(), Strin
                 },
             );
         });
+
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.user_agent(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
+        );
+    }
 
     window.add_child(builder, pos, size).map_err(|e| {
         let err = format!("Failed to attach {service_id} webview: {e}");
