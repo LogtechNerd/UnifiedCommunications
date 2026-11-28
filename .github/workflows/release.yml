@@ -42,23 +42,35 @@ jobs:
           Copy-Item -Path $nodePath -Destination src-tauri/resources/node.exe -Force
           Get-ChildItem src-tauri/resources
 
+      - name: Smoke-test embedded Windows Node 22 + server.cjs
+        shell: pwsh
+        run: |
+          $env:RELAY_PORT = "3456"
+          $env:RELAY_DATA_DIR = "$env:TEMP\relay-ci-test"
+          $proc = Start-Process -FilePath "src-tauri\resources\node.exe" -ArgumentList "--experimental-sqlite", "src-tauri\resources\server.cjs" -PassThru -NoNewWindow
+          Start-Sleep -Seconds 3
+          try {
+            $health = Invoke-RestMethod -Uri "http://127.0.0.1:3456/api/health" -TimeoutSec 5
+            Write-Host "Smoke test health OK:" ($health | ConvertTo-Json -Compress)
+            if (-not $health.ok) { throw "Health endpoint returned non-ok" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Build & Publish Windows Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.2.0
-          releaseName: 'Relay v0.2.0 (Windows — Embedded Local Engine)'
+          tagName: v0.2.1
+          releaseName: 'Relay v0.2.1 (Windows — Fixed Embedded Engine Launch)'
           releaseBody: |
-            ## Relay v0.2.0 — Unified Messaging Desktop App
+            ## Relay v0.2.1 — Unified Messaging Desktop App
 
-            ### What's Fixed in v0.2.0
-            - **Embedded Local Backend Engine**: Relay now bundles Node 22 + the local connector daemon (`server.cjs`) directly inside the Windows installer and launches it automatically in the background (no console window, no manual setup).
-            - **WhatsApp QR Pairing**: Fixed QR code generation, status polling, automatic Baileys reconnect after scan (code 515), and initial chat history sync.
-            - **Telegram (MTProto)**: Fixed Node 22 ESM imports (`telegram/sessions/index.js` & `telegram/events/index.js`) and initial dialog message sync.
-            - **Microsoft Teams (Work M365)**: Auto-strips `skypetoken=` prefix and auto-detects `amer` / `emea` / `apac` Teams regional endpoints.
-            - **LinkedIn (Voyager)**: Auto-normalizes pasted `li_at` and `JSESSIONID` cookies.
-            - **Connections Modal**: Added live *Engine Online / Offline* indicator, visible error messages, and loading spinners.
+            ### What's Fixed in v0.2.1
+            - **Fixed Windows `Engine Offline` bug**: Stripped Tauri v2's `\\?\` Windows verbatim path prefix before launching embedded `node.exe` + `server.cjs`, added `current_exe()` fallback path resolution, and added `--experimental-sqlite` flag.
+            - **Built-in Engine Diagnostics & Restart**: Clicking **Retry** in *Platform Connections* now restarts the embedded engine and displays diagnostic logs if needed.
+            - **CI Smoke-Tested on Windows**: Verified `node.exe --experimental-sqlite server.cjs` starts and responds on `http://127.0.0.1:3456/api/health` on `windows-latest` before packaging.
 
             Download and run either installer below to test on Windows:
             - **`.exe` (NSIS Setup)** — recommended quick installer

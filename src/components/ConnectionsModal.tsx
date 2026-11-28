@@ -23,6 +23,7 @@ export function ConnectionsModal({
 }: Props) {
   const [tab, setTab] = useState<Platform>('whatsapp');
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
+  const [engineDiag, setEngineDiag] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -46,11 +47,31 @@ export function ConnectionsModal({
 
   const status = connectors[tab];
 
-  const checkBackend = async () => {
+  const invokeTauri = async (cmd: string): Promise<string | null> => {
+    try {
+      const internals = (window as any).__TAURI_INTERNALS__;
+      if (internals?.invoke) {
+        return await internals.invoke(cmd);
+      }
+    } catch {
+      // Not running inside Tauri
+    }
+    return null;
+  };
+
+  const checkBackend = async (tryRestart = false) => {
+    if (tryRestart) {
+      await invokeTauri('restart_engine');
+      await new Promise((r) => setTimeout(r, 1200));
+    }
     const ok = await api.checkHealth();
     setBackendOnline(ok);
     if (ok) {
+      setEngineDiag(null);
       await onRefreshConnectors();
+    } else {
+      const diag = await invokeTauri('get_engine_diagnostics');
+      if (diag) setEngineDiag(diag);
     }
   };
 
@@ -133,14 +154,33 @@ export function ConnectionsModal({
 
         <div className="modal-body">
           {backendOnline === false && (
-            <div className="callout error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-              <div>
-                <strong>Local Relay engine is offline (port 3456).</strong> Live platform logins require the local
-                connector daemon to be running.
+            <div className="callout error" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <div>
+                  <strong>Local Relay engine is offline (port 3456).</strong> Live platform logins require the local
+                  connector daemon to be running.
+                </div>
+                <button className="btn-secondary" onClick={() => void checkBackend(true)} style={{ flexShrink: 0 }}>
+                  <RefreshCw size={13} /> Retry
+                </button>
               </div>
-              <button className="btn-secondary" onClick={() => void checkBackend()} style={{ flexShrink: 0 }}>
-                <RefreshCw size={13} /> Retry
-              </button>
+              {engineDiag && (
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(0,0,0,0.06)',
+                    fontSize: 11,
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    maxHeight: 110,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {engineDiag}
+                </pre>
+              )}
             </div>
           )}
 
