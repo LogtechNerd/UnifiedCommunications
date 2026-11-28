@@ -57,7 +57,7 @@ pub fn run() {
                 let state = app.state::<BackendChild>();
                 if let Ok(mut guard) = state.0.lock() {
                     *guard = Some(child);
-                }
+                };
             }
             Ok(())
         })
@@ -71,7 +71,7 @@ pub fn run() {
                 if let Some(mut child) = guard.take() {
                     let _ = child.kill();
                 }
-            }
+            };
         }
     });
 }
