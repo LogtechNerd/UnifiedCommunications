@@ -1,0 +1,386 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Check,
+  CheckCheck,
+  FileText,
+  Info,
+  MessageSquare,
+  Pin,
+  Reply,
+  Smile,
+  X,
+} from 'lucide-react';
+import type { Conversation, Message } from '../../shared/types';
+import { PLATFORM_META, PlatformIcon } from './PlatformIcon';
+
+const QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '🚀'];
+
+interface Props {
+  conversation: Conversation | null;
+  messages: Message[];
+  typingSender: string | null;
+  showDrawer: boolean;
+  onToggleDrawer: () => void;
+  onTogglePin: () => void;
+  onSendMessage: (body: string, replyTo?: { id: string; senderName: string; body: string }) => Promise<void>;
+  onToggleReaction: (messageId: string, emoji: string) => void;
+}
+
+function formatMessageTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function formatDayLabel(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return 'Today';
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+}
+
+export function ChatPane({
+  conversation,
+  messages,
+  typingSender,
+  showDrawer,
+  onToggleDrawer,
+  onTogglePin,
+  onSendMessage,
+  onToggleReaction,
+}: Props) {
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const [replyTo, setReplyTo] = useState<{ id: string; senderName: string; body: string } | null>(null);
+  const [showEmojiQuick, setShowEmojiQuick] = useState(false);
+
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [conversation?.id, messages.length, typingSender]);
+
+  useEffect(() => {
+    setReplyTo(null);
+    setShowEmojiQuick(false);
+    textareaRef.current?.focus();
+  }, [conversation?.id]);
+
+  if (!conversation) {
+    return (
+      <main className="chat-pane">
+        <div className="empty-state">
+          <MessageSquare size={36} strokeWidth={1.5} color="var(--text-tertiary)" />
+          <h3>Select a conversation</h3>
+          <p>
+            Choose any thread from WhatsApp, Telegram, Microsoft Teams, or LinkedIn — or press{' '}
+            <strong>⌘K</strong> to jump right in.
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  const platformMeta = PLATFORM_META[conversation.platform];
+
+  const handleSubmit = async () => {
+    const trimmed = draft.trim();
+    if (!trimmed || sending) return;
+    setSending(true);
+    setDraft('');
+    const activeReply = replyTo || undefined;
+    setReplyTo(null);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
+    try {
+      await onSendMessage(trimmed, activeReply);
+    } finally {
+      setSending(false);
+      textareaRef.current?.focus();
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void handleSubmit();
+    }
+  };
+
+  const handleInputResize = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    setDraft(e.target.value);
+    e.target.style.height = 'auto';
+    e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+  };
+
+  return (
+    <main className="chat-pane">
+      {/* Translucent macOS-inspired header */}
+      <header className="chat-header">
+        <div className="chat-header-info">
+          <div className="avatar avatar-sm" style={{ background: conversation.avatarColor }}>
+            {conversation.avatarInitials}
+          </div>
+          <div style={{ minWidth: 0 }}>
+            <div className="chat-header-title">{conversation.title}</div>
+            <div className="chat-header-sub">
+              <span className="platform-chip">
+                <PlatformIcon platform={conversation.platform} size={11} colored />
+                {platformMeta.shortName}
+              </span>
+              {conversation.presence && (
+                <>
+                  <span>·</span>
+                  <span className={`presence-dot ${conversation.presence}`} />
+                  <span style={{ textTransform: 'capitalize' }}>{conversation.presence}</span>
+                </>
+              )}
+              {conversation.isDemo && (
+                <>
+                  <span>·</span>
+                  <span style={{ color: 'var(--text-tertiary)' }}>Demo Preview</span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="chat-header-actions">
+          <button
+            className={`icon-btn ${conversation.isPinned ? 'active' : ''}`}
+            onClick={onTogglePin}
+            title={conversation.isPinned ? 'Unpin conversation' : 'Pin conversation'}
+          >
+            <Pin size={16} />
+          </button>
+          <button
+            className={`icon-btn ${showDrawer ? 'active' : ''}`}
+            onClick={onToggleDrawer}
+            title="Conversation details"
+          >
+            <Info size={17} />
+          </button>
+        </div>
+      </header>
+
+      {/* Message Timeline */}
+      <div className="messages-scroll">
+        {messages.map((msg, idx) => {
+          const prev = messages[idx - 1];
+          const next = messages[idx + 1];
+          const dayChanged = !prev || new Date(prev.timestamp).toDateString() !== new Date(msg.timestamp).toDateString();
+          const isGroupStart = !prev || prev.senderId !== msg.senderId || dayChanged;
+          const isGroupEnd =
+            !next ||
+            next.senderId !== msg.senderId ||
+            new Date(next.timestamp).getTime() - new Date(msg.timestamp).getTime() > 5 * 60_000;
+
+          return (
+            <div key={msg.id} style={{ display: 'flex', flexDirection: 'column' }}>
+              {dayChanged && (
+                <div className="date-divider">
+                  <span>{formatDayLabel(msg.timestamp)}</span>
+                </div>
+              )}
+
+              <div className={`msg-row ${msg.isMe ? 'me' : 'them'} ${isGroupStart ? 'group-start' : ''}`}>
+                {!msg.isMe && conversation.isGroup && isGroupStart && (
+                  <div className="msg-sender">{msg.senderName}</div>
+                )}
+
+                <div className="msg-bubble-wrap">
+                  <div className="msg-bubble">
+                    {msg.replyTo && (
+                      <div className="msg-reply-quote">
+                        <div style={{ fontWeight: 600, fontSize: 11 }}>{msg.replyTo.senderName}</div>
+                        <div style={{ opacity: 0.85 }}>{msg.replyTo.body}</div>
+                      </div>
+                    )}
+
+                    {msg.body}
+
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div>
+                        {msg.attachments.map((att) => (
+                          <div key={att.id} className="msg-attachment">
+                            <FileText size={16} />
+                            <div>
+                              <div style={{ fontWeight: 550 }}>{att.name}</div>
+                              {att.size && <div style={{ fontSize: 11, opacity: 0.75 }}>{att.size}</div>}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Subtle hover quick-actions */}
+                  <div className="msg-hover-actions">
+                    {QUICK_REACTIONS.slice(0, 3).map((emoji) => (
+                      <button
+                        key={emoji}
+                        className="hover-action-btn"
+                        onClick={() => onToggleReaction(msg.id, emoji)}
+                        title={`React ${emoji}`}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                    <button
+                      className="hover-action-btn"
+                      onClick={() =>
+                        setReplyTo({
+                          id: msg.id,
+                          senderName: msg.isMe ? 'You' : msg.senderName,
+                          body: msg.body.slice(0, 90),
+                        })
+                      }
+                      title="Reply"
+                    >
+                      <Reply size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {msg.reactions && msg.reactions.length > 0 && (
+                  <div className="msg-reactions">
+                    {msg.reactions.map((r) => (
+                      <button
+                        key={r.emoji}
+                        className={`reaction-chip ${r.reactedByMe ? 'mine' : ''}`}
+                        onClick={() => onToggleReaction(msg.id, r.emoji)}
+                      >
+                        <span>{r.emoji}</span>
+                        <span>{r.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {isGroupEnd && (
+                  <div className="msg-meta">
+                    <span>{formatMessageTime(msg.timestamp)}</span>
+                    {msg.isMe && (
+                      <span>
+                        {msg.status === 'read' ? (
+                          <CheckCheck size={13} color="var(--accent)" />
+                        ) : (
+                          <Check size={13} />
+                        )}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {typingSender && (
+          <div className="typing-indicator">
+            <span className="typing-dots">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span>{typingSender} is typing…</span>
+          </div>
+        )}
+
+        <div ref={bottomRef} />
+      </div>
+
+      {/* Platform-Aware Composer */}
+      <div className="composer-area">
+        {replyTo && (
+          <div className="reply-banner">
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontWeight: 600, fontSize: 11.5, color: 'var(--accent)' }}>
+                Replying to {replyTo.senderName}
+              </div>
+              <div
+                style={{
+                  color: 'var(--text-secondary)',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {replyTo.body}
+              </div>
+            </div>
+            <button className="icon-btn" onClick={() => setReplyTo(null)} aria-label="Cancel reply">
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {showEmojiQuick && (
+          <div
+            style={{
+              display: 'flex',
+              gap: 6,
+              marginBottom: 8,
+              padding: '6px 10px',
+              borderRadius: 12,
+              background: 'var(--bg-surface-elevated)',
+              border: '1px solid var(--border-hairline)',
+              width: 'fit-content',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            {['👍', '❤️', '🔥', '😂', '🚀', '👏', '🙌', '✅', '👀', '🎉'].map((emoji) => (
+              <button
+                key={emoji}
+                style={{ fontSize: 17, padding: '2px 4px', borderRadius: 6 }}
+                onClick={() => {
+                  setDraft((d) => d + emoji);
+                  setShowEmojiQuick(false);
+                  textareaRef.current?.focus();
+                }}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="composer-box">
+          <button
+            className="icon-btn"
+            onClick={() => setShowEmojiQuick((v) => !v)}
+            title="Insert emoji"
+            type="button"
+          >
+            <Smile size={18} />
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            id="composer-input"
+            className="composer-textarea"
+            rows={1}
+            placeholder={`Message ${conversation.title} on ${platformMeta.shortName}…`}
+            value={draft}
+            onChange={handleInputResize}
+            onKeyDown={handleKeyDown}
+          />
+
+          <button
+            id="composer-send-btn"
+            className="send-btn"
+            onClick={() => void handleSubmit()}
+            disabled={!draft.trim() || sending}
+            title={`Send via ${platformMeta.name}`}
+          >
+            <ArrowUp size={17} strokeWidth={2.4} />
+          </button>
+        </div>
+      </div>
+    </main>
+  );
+}
