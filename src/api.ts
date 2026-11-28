@@ -1,6 +1,16 @@
 import type { ConnectPayload, ConnectorStatus, Conversation, Message, Platform, WsEvent } from '../shared/types';
+import { FALLBACK_CONVERSATIONS, FALLBACK_MESSAGES } from './demoFallback';
 
-const API_BASE = '/api';
+const IS_VITE_DEV = typeof window !== 'undefined' && window.location.port === '5173';
+const API_BASE = IS_VITE_DEV ? '/api' : 'http://127.0.0.1:3456/api';
+const WS_URL = IS_VITE_DEV
+  ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`
+  : 'ws://127.0.0.1:3456/ws';
+
+let fallbackConversations = [...FALLBACK_CONVERSATIONS];
+const fallbackMessages: Record<string, Message[]> = Object.fromEntries(
+  Object.entries(FALLBACK_MESSAGES).map(([k, v]) => [k, [...v]])
+);
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${url}`, {
@@ -15,43 +25,91 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getConversations: (includeArchived = false) =>
-    jsonFetch<Conversation[]>(`/conversations?archived=${includeArchived}`),
+  getConversations: async (includeArchived = false): Promise<Conversation[]> => {
+    try {
+      return await jsonFetch<Conversation[]>(`/conversations?archived=${includeArchived}`);
+    } catch {
+      return fallbackConversations.filter((c) => includeArchived || !c.isArchived);
+    }
+  },
 
-  updateConversation: (
+  updateConversation: async (
     id: string,
     patch: Partial<Pick<Conversation, 'isPinned' | 'isMuted' | 'isArchived' | 'unreadCount'>>
-  ) =>
-    jsonFetch<Conversation>(`/conversations/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }),
+  ): Promise<Conversation> => {
+    try {
+      return await jsonFetch<Conversation>(`/conversations/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+    } catch {
+      fallbackConversations = fallbackConversations.map((c) => (c.id === id ? { ...c, ...patch } : c));
+      return fallbackConversations.find((c) => c.id === id)!;
+    }
+  },
 
-  getMessages: (conversationId: string) =>
-    jsonFetch<Message[]>(`/conversations/${encodeURIComponent(conversationId)}/messages`),
+  getMessages: async (conversationId: string): Promise<Message[]> => {
+    try {
+      return await jsonFetch<Message[]>(`/conversations/${encodeURIComponent(conversationId)}/messages`);
+    } catch {
+      return fallbackMessages[conversationId] || [];
+    }
+  },
 
-  sendMessage: (
+  sendMessage: async (
     conversationId: string,
     body: string,
     replyTo?: { id: string; senderName: string; body: string }
-  ) =>
-    jsonFetch<Message>(`/conversations/${encodeURIComponent(conversationId)}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ body, replyTo }),
-    }),
+  ): Promise<Message> => {
+    try {
+      return await jsonFetch<Message>(`/conversations/${encodeURIComponent(conversationId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ body, replyTo }),
+      });
+    } catch {
+      const conv = fallbackConversations.find((c) => c.id === conversationId);
+      const msg: Message = {
+        id: `local-${Date.now()}`,
+        conversationId,
+        platform: conv?.platform || 'whatsapp',
+        senderId: 'me',
+        senderName: 'You',
+        isMe: true,
+        body,
+        timestamp: new Date().toISOString(),
+        status: 'read',
+        replyTo,
+        reactions: [],
+      };
+      fallbackMessages[conversationId] = [...(fallbackMessages[conversationId] || []), msg];
+      return msg;
+    }
+  },
 
-  toggleReaction: (messageId: string, emoji: string) =>
-    jsonFetch<Message>(`/messages/${encodeURIComponent(messageId)}/reactions`, {
+  toggleReaction: async (messageId: string, emoji: string): Promise<Message> => {
+    return jsonFetch<Message>(`/messages/${encodeURIComponent(messageId)}/reactions`, {
       method: 'POST',
       body: JSON.stringify({ emoji }),
-    }),
+    });
+  },
 
   search: (query: string) =>
     jsonFetch<{ conversations: Conversation[]; messages: Message[] }>(
       `/search?q=${encodeURIComponent(query)}`
     ),
 
-  getConnectors: () => jsonFetch<ConnectorStatus[]>('/connectors'),
+  getConnectors: async (): Promise<ConnectorStatus[]> => {
+    try {
+      return await jsonFetch<ConnectorStatus[]>('/connectors');
+    } catch {
+      return [
+        { platform: 'whatsapp', state: 'disconnected', demoMode: true },
+        { platform: 'telegram', state: 'disconnected', demoMode: true },
+        { platform: 'teams', state: 'disconnected', demoMode: true },
+        { platform: 'linkedin', state: 'disconnected', demoMode: true },
+      ];
+    }
+  },
 
   connectPlatform: (platform: Platform, payload?: ConnectPayload) =>
     jsonFetch<ConnectorStatus>(`/connectors/${platform}/connect`, {
@@ -72,8 +130,7 @@ export function createRealtimeSocket(onEvent: (event: WsEvent) => void): () => v
 
   const connect = () => {
     if (closed) return;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+    ws = new WebSocket(WS_URL);
 
     ws.onmessage = (e) => {
       try {
@@ -86,7 +143,7 @@ export function createRealtimeSocket(onEvent: (event: WsEvent) => void): () => v
 
     ws.onclose = () => {
       if (!closed) {
-        retryTimer = setTimeout(connect, 2000);
+        retryTimer = setTimeout(connect, 3000);
       }
     };
   };
