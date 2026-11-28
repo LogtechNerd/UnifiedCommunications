@@ -38,19 +38,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.4.0
-          releaseName: 'Relay v0.4.0 (Windows — Full Native WebView Workspace)'
+          tagName: v0.4.1
+          releaseName: 'Relay v0.4.1 (Windows — Deadlock Fix & Diagnostic Logs)'
           releaseBody: |
-            ## Relay v0.4.0 — Unified Web App Desktop Shell
+            ## Relay v0.4.1 — Unified Web App Desktop Shell
 
-            Relay has been redesigned as a lightweight native desktop shell hosting the full web versions of **WhatsApp**, **Telegram**, **Microsoft Teams**, and **LinkedIn** inside isolated, persistent WebView2 profiles.
-
-            ### What's New in v0.4.0
-            - **100% Full Platform Functionality**: Full message history, media, voice notes, reactions, corporate M365 SSO on Teams, LinkedIn InMail, and audio/video calling — directly from each platform's official web app.
-            - **Persistent Isolated Profiles**: Each platform stores its own cookies & session under `%APPDATA%\com.personal.relay\profiles\<platform>` so you stay logged in across restarts.
-            - **Live Unread Badges**: Automatically tracks unread counts from each background web app's title and displays them on the left rail.
-            - **Fast Native Chrome**: 68px Apple/Google-inspired left rail, 42px navigation bar (Back/Forward/Home/Reload/Sleep tab), `Ctrl+1..4` & `Ctrl+K` Quick Switcher, Light/Dark mode, and Platform Visibility toggles in Options.
-            - **Ultra-Lightweight**: Removed the embedded Node.js backend — tiny installer & instant startup.
+            ### What's Fixed in v0.4.1
+            - **Fixed Windows WebView2 UI Deadlock**: Converted all child-webview Tauri commands (`switch_service`, `set_overlay_open`, `reload_service`, `navigate_service`, `reset_service_home`, `hibernate_service`) to `async` and dispatched window resizes off the main UI thread so WebView2 never deadlocks on startup, modal close, or window exit.
+            - **Clean Window Close**: Closing Relay now exits cleanly without needing Task Manager.
+            - **Built-in Error & Diagnostic Log**: Logs lifecycle, webview creation, and errors to `%APPDATA%\com.personal.relay\relay.log` with a live **Diagnostic Log** viewer (Refresh / Copy / Clear) inside **Options**.
 
             Download and run either installer below to test on Windows:
             - **`.exe` (NSIS Setup)** — recommended quick installer

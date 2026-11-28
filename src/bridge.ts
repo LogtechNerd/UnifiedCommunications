@@ -2,6 +2,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { Platform, UnreadEventPayload } from './types';
 
+export interface LogsPayload {
+  log_path: string;
+  entries: string[];
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__);
 }
@@ -34,6 +39,27 @@ export async function resetServiceHome(serviceId: Platform): Promise<void> {
 export async function hibernateService(serviceId: Platform): Promise<Platform[]> {
   if (!isTauriRuntime()) return [];
   return invoke<Platform[]>('hibernate_service', { serviceId });
+}
+
+export async function getLogs(): Promise<LogsPayload> {
+  if (!isTauriRuntime()) {
+    return { log_path: 'Browser preview mode (no desktop log file)', entries: [] };
+  }
+  return invoke<LogsPayload>('get_logs');
+}
+
+export async function clearLogs(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('clear_logs');
+}
+
+export async function appendClientLog(level: 'INFO' | 'WARN' | 'ERROR', message: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke('append_client_log', { level, message });
+  } catch {
+    // Never throw from logger
+  }
 }
 
 export async function listenServiceUnread(

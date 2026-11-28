@@ -1,19 +1,24 @@
 use serde::Serialize;
-use std::collections::HashSet;
-use std::fs;
+use std::collections::{HashSet, VecDeque};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::webview::WebviewBuilder;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
 use url::Url;
 
 const RAIL_WIDTH: f64 = 68.0;
 const TOPBAR_HEIGHT: f64 = 42.0;
+const MAX_LOG_ENTRIES: usize = 200;
 
 struct ShellState {
     active_service: Mutex<Option<String>>,
     overlay_open: Mutex<bool>,
     loaded_services: Mutex<HashSet<String>>,
+    logs: Mutex<VecDeque<String>>,
+    log_path: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -21,6 +26,12 @@ struct UnreadEvent {
     service: String,
     count: u32,
     title: String,
+}
+
+#[derive(Clone, Serialize)]
+struct LogsPayload {
+    log_path: String,
+    entries: Vec<String>,
 }
 
 fn service_url(service_id: &str) -> Option<&'static str> {
@@ -37,7 +48,7 @@ fn webview_label(service_id: &str) -> String {
     format!("service-{service_id}")
 }
 
-/// Strip Windows verbatim prefix (`\\?\`) for clean data_directory paths.
+/// Strip Windows verbatim prefix (`\\?\`) for clean paths.
 fn clean_path(p: PathBuf) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -47,6 +58,32 @@ fn clean_path(p: PathBuf) -> PathBuf {
         }
     }
     p
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn write_log(app: &AppHandle, level: &str, msg: &str) {
+    let line = format!("[{}] [{}] {}", now_secs(), level, msg);
+    let state = app.state::<ShellState>();
+
+    if let Ok(mut logs) = state.logs.lock() {
+        if logs.len() >= MAX_LOG_ENTRIES {
+            logs.pop_front();
+        }
+        logs.push_back(line.clone());
+    };
+
+    let path_opt = state.log_path.lock().ok().and_then(|g| g.clone());
+    if let Some(path) = path_opt {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
 }
 
 /// Parse leading unread count from standard web app titles like "(3) WhatsApp", "(12) Telegram", "(1) LinkedIn".
@@ -95,8 +132,12 @@ fn resize_all_services(app: &AppHandle) {
 
     for service_id in services {
         if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
-            let _ = wv.set_position(pos);
-            let _ = wv.set_size(size);
+            if let Err(e) = wv.set_position(pos) {
+                write_log(app, "WARN", &format!("set_position failed for {service_id}: {e}"));
+            }
+            if let Err(e) = wv.set_size(size) {
+                write_log(app, "WARN", &format!("set_size failed for {service_id}: {e}"));
+            }
         }
     }
 }
@@ -115,10 +156,12 @@ fn sync_visibility(app: &AppHandle) {
         if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
             let should_show = !overlay_open && active.as_deref() == Some(service_id.as_str());
             if should_show {
-                let _ = wv.show();
+                if let Err(e) = wv.show() {
+                    write_log(app, "WARN", &format!("show failed for {service_id}: {e}"));
+                }
                 let _ = wv.set_focus();
-            } else {
-                let _ = wv.hide();
+            } else if let Err(e) = wv.hide() {
+                write_log(app, "WARN", &format!("hide failed for {service_id}: {e}"));
             }
         }
     }
@@ -137,7 +180,6 @@ fn ensure_service_webview(app: &AppHandle, service_id: &str) -> Result<(), Strin
         .ok_or_else(|| "Main window not found".to_string())?;
     let (pos, size) = compute_content_bounds(app)?;
 
-    // Persistent per-service profile directory so WhatsApp, Telegram, Teams, and LinkedIn stay logged in
     let data_dir = app
         .path()
         .app_data_dir()
@@ -145,6 +187,19 @@ fn ensure_service_webview(app: &AppHandle, service_id: &str) -> Result<(), Strin
         .map(|d| d.join("profiles").join(service_id))
         .map_err(|e| format!("Failed to resolve profile directory: {e}"))?;
     let _ = fs::create_dir_all(&data_dir);
+
+    write_log(
+        app,
+        "INFO",
+        &format!(
+            "Creating child webview '{label}' -> {raw_url} at ({:.0},{:.0}) {:.0}x{:.0}, profile={}",
+            pos.x,
+            pos.y,
+            size.width,
+            size.height,
+            data_dir.display()
+        ),
+    );
 
     let app_handle = app.clone();
     let svc_name = service_id.to_string();
@@ -163,9 +218,13 @@ fn ensure_service_webview(app: &AppHandle, service_id: &str) -> Result<(), Strin
             );
         });
 
-    window
-        .add_child(builder, pos, size)
-        .map_err(|e| format!("Failed to attach {service_id} webview: {e}"))?;
+    window.add_child(builder, pos, size).map_err(|e| {
+        let err = format!("Failed to attach {service_id} webview: {e}");
+        write_log(app, "ERROR", &err);
+        err
+    })?;
+
+    write_log(app, "INFO", &format!("Child webview '{label}' attached successfully"));
 
     let state = app.state::<ShellState>();
     if let Ok(mut loaded) = state.loaded_services.lock() {
@@ -175,8 +234,13 @@ fn ensure_service_webview(app: &AppHandle, service_id: &str) -> Result<(), Strin
     Ok(())
 }
 
+// IMPORTANT: All webview commands MUST be `async` on Windows!
+// Calling WebView2's `add_child` / `show` / `hide` synchronously inside a non-async command
+// deadlocks the Windows STA main UI thread.
+
 #[tauri::command]
-fn switch_service(app: AppHandle, service_id: String) -> Result<Vec<String>, String> {
+async fn switch_service(app: AppHandle, service_id: String) -> Result<Vec<String>, String> {
+    write_log(&app, "INFO", &format!("switch_service -> {service_id}"));
     ensure_service_webview(&app, &service_id)?;
 
     let state = app.state::<ShellState>();
@@ -196,7 +260,8 @@ fn switch_service(app: AppHandle, service_id: String) -> Result<Vec<String>, Str
 }
 
 #[tauri::command]
-fn set_overlay_open(app: AppHandle, open: bool) {
+async fn set_overlay_open(app: AppHandle, open: bool) {
+    write_log(&app, "INFO", &format!("set_overlay_open -> {open}"));
     let state = app.state::<ShellState>();
     if let Ok(mut flag) = state.overlay_open.lock() {
         *flag = open;
@@ -205,39 +270,53 @@ fn set_overlay_open(app: AppHandle, open: bool) {
 }
 
 #[tauri::command]
-fn reload_service(app: AppHandle, service_id: String) -> Result<(), String> {
+async fn reload_service(app: AppHandle, service_id: String) -> Result<(), String> {
+    write_log(&app, "INFO", &format!("reload_service -> {service_id}"));
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
-        wv.reload().map_err(|e| format!("Reload failed: {e}"))?;
+        wv.reload().map_err(|e| {
+            let err = format!("Reload failed for {service_id}: {e}");
+            write_log(&app, "ERROR", &err);
+            err
+        })?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn navigate_service(app: AppHandle, service_id: String, direction: String) -> Result<(), String> {
+async fn navigate_service(app: AppHandle, service_id: String, direction: String) -> Result<(), String> {
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
         let js = match direction.as_str() {
             "back" => "window.history.back()",
             "forward" => "window.history.forward()",
             _ => return Ok(()),
         };
-        wv.eval(js).map_err(|e| format!("Navigation failed: {e}"))?;
+        wv.eval(js).map_err(|e| {
+            let err = format!("Navigation ({direction}) failed for {service_id}: {e}");
+            write_log(&app, "ERROR", &err);
+            err
+        })?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn reset_service_home(app: AppHandle, service_id: String) -> Result<(), String> {
+async fn reset_service_home(app: AppHandle, service_id: String) -> Result<(), String> {
+    write_log(&app, "INFO", &format!("reset_service_home -> {service_id}"));
     let raw_url = service_url(&service_id).ok_or_else(|| format!("Unknown service: {service_id}"))?;
     let parsed_url = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
-        wv.navigate(parsed_url)
-            .map_err(|e| format!("Navigate failed: {e}"))?;
+        wv.navigate(parsed_url).map_err(|e| {
+            let err = format!("Navigate home failed for {service_id}: {e}");
+            write_log(&app, "ERROR", &err);
+            err
+        })?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn hibernate_service(app: AppHandle, service_id: String) -> Result<Vec<String>, String> {
+async fn hibernate_service(app: AppHandle, service_id: String) -> Result<Vec<String>, String> {
+    write_log(&app, "INFO", &format!("hibernate_service -> {service_id}"));
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
         let _ = wv.close();
     }
@@ -258,6 +337,41 @@ fn hibernate_service(app: AppHandle, service_id: String) -> Result<Vec<String>, 
     Ok(loaded)
 }
 
+#[tauri::command]
+async fn get_logs(app: AppHandle) -> LogsPayload {
+    let state = app.state::<ShellState>();
+    let log_path = state
+        .log_path
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|p| p.display().to_string()))
+        .unwrap_or_else(|| "Unavailable".to_string());
+    let entries = state
+        .logs
+        .lock()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default();
+    LogsPayload { log_path, entries }
+}
+
+#[tauri::command]
+async fn clear_logs(app: AppHandle) {
+    let state = app.state::<ShellState>();
+    if let Ok(mut logs) = state.logs.lock() {
+        logs.clear();
+    };
+    let path_opt = state.log_path.lock().ok().and_then(|g| g.clone());
+    if let Some(path) = path_opt {
+        let _ = fs::write(path, "");
+    }
+    write_log(&app, "INFO", "Logs cleared by user");
+}
+
+#[tauri::command]
+async fn append_client_log(app: AppHandle, level: String, message: String) {
+    write_log(&app, &level, &format!("[UI] {message}"));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -265,6 +379,20 @@ pub fn run() {
             active_service: Mutex::new(None),
             overlay_open: Mutex::new(false),
             loaded_services: Mutex::new(HashSet::new()),
+            logs: Mutex::new(VecDeque::new()),
+            log_path: Mutex::new(None),
+        })
+        .setup(|app| {
+            if let Ok(dir) = app.path().app_data_dir().map(clean_path) {
+                let _ = fs::create_dir_all(&dir);
+                let log_file = dir.join("relay.log");
+                let state = app.state::<ShellState>();
+                if let Ok(mut lp) = state.log_path.lock() {
+                    *lp = Some(log_file);
+                };
+            }
+            write_log(app.handle(), "INFO", "Relay v0.4.1 started");
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             switch_service,
@@ -272,13 +400,23 @@ pub fn run() {
             reload_service,
             navigate_service,
             reset_service_home,
-            hibernate_service
+            hibernate_service,
+            get_logs,
+            clear_logs,
+            append_client_log
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
                     WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                        resize_all_services(window.app_handle());
+                        let handle = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            resize_all_services(&handle);
+                        });
+                    }
+                    WindowEvent::CloseRequested { .. } => {
+                        write_log(window.app_handle(), "INFO", "Main window close requested — exiting cleanly");
+                        window.app_handle().exit(0);
                     }
                     _ => {}
                 }

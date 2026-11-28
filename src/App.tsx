@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ExternalLink, Layers, Settings } from 'lucide-react';
 import type { EnabledPlatforms, Platform } from './types';
 import {
+  appendClientLog,
   hibernateService,
   isTauriRuntime,
   listenServiceUnread,
@@ -106,6 +107,22 @@ export function App() {
     return () => unlisten?.();
   }, []);
 
+  // Capture frontend errors into relay.log
+  useEffect(() => {
+    const onError = (e: ErrorEvent) => {
+      void appendClientLog('ERROR', `window.error: ${e.message}`);
+    };
+    const onRejection = (e: PromiseRejectionEvent) => {
+      void appendClientLog('ERROR', `unhandledrejection: ${String(e.reason)}`);
+    };
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
+
   const handleSelectPlatform = useCallback(async (platform: Platform) => {
     setWebviewError(null);
     setActivePlatform(platform);
@@ -114,7 +131,9 @@ export function App() {
       const loaded = await switchService(platform);
       setLoadedPlatforms(loaded);
     } catch (err: unknown) {
-      setWebviewError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      void appendClientLog('ERROR', `switchService(${platform}) failed: ${msg}`);
+      setWebviewError(msg);
     }
   }, []);
 

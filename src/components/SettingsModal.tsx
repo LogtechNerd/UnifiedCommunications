@@ -1,5 +1,7 @@
-import { Power, RotateCw, SlidersHorizontal, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Copy, FileText, Power, RefreshCw, RotateCw, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { EnabledPlatforms, Platform } from '../types';
+import { clearLogs, getLogs, type LogsPayload } from '../bridge';
 import { ALL_PLATFORMS, PLATFORM_META, PlatformIcon } from './PlatformIcon';
 
 interface Props {
@@ -19,6 +21,43 @@ export function SettingsModal({
   onHibernatePlatform,
   onClose,
 }: Props) {
+  const [logs, setLogs] = useState<LogsPayload | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const loadLogs = async () => {
+    try {
+      const data = await getLogs();
+      setLogs(data);
+    } catch {
+      // Ignore
+    }
+  };
+
+  useEffect(() => {
+    void loadLogs();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const handleCopy = async () => {
+    if (!logs) return;
+    try {
+      await navigator.clipboard.writeText(logs.entries.join('\n') || '(empty)');
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleClear = async () => {
+    await clearLogs();
+    await loadLogs();
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Options">
@@ -26,13 +65,13 @@ export function SettingsModal({
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <SlidersHorizontal size={18} color="var(--accent)" />
             <div>
-              <h2>Options</h2>
+              <h2>Options &amp; Diagnostics</h2>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Choose which web apps appear in your sidebar and manage background tabs.
+                Manage visible platforms, running tabs, and diagnostic logs.
               </div>
             </div>
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="Close">
+          <button className="icon-btn" onClick={onClose} aria-label="Close" title="Close (Esc)">
             <X size={18} />
           </button>
         </div>
@@ -95,10 +134,50 @@ export function SettingsModal({
             })}
           </div>
 
-          <div className="callout">
-            <strong>Keyboard Shortcuts:</strong> Press <code>Ctrl+1</code> through <code>Ctrl+4</code> to jump
-            instantly between platforms, <code>Ctrl+K</code> for the Quick Switcher, and <code>Ctrl+R</code> to reload
-            the active app. Your login sessions are persisted locally per app.
+          {/* Diagnostics & Error Log Viewer */}
+          <div className="callout" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: 'var(--text-primary)' }}>
+                <FileText size={14} />
+                <span>Diagnostic Log</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button className="icon-btn" onClick={() => void loadLogs()} title="Refresh logs">
+                  <RefreshCw size={13} />
+                </button>
+                <button className="icon-btn" onClick={() => void handleCopy()} title="Copy logs to clipboard">
+                  <Copy size={13} />
+                </button>
+                <button className="icon-btn" onClick={() => void handleClear()} title="Clear logs">
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </div>
+
+            {logs?.log_path && (
+              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', wordBreak: 'break-all' }}>
+                File: <code>{logs.log_path}</code> {copied ? '· Copied!' : ''}
+              </div>
+            )}
+
+            <pre
+              style={{
+                margin: 0,
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border-hairline)',
+                fontSize: 11,
+                lineHeight: 1.45,
+                maxHeight: 140,
+                overflowY: 'auto',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                userSelect: 'text',
+              }}
+            >
+              {logs?.entries.length ? logs.entries.join('\n') : 'No log entries yet.'}
+            </pre>
           </div>
         </div>
       </div>
