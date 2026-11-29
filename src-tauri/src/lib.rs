@@ -543,7 +543,7 @@ pub fn run() {
                     *lp = Some(log_file);
                 };
             }
-            write_log(app.handle(), "INFO", "Relay v0.4.1 started");
+            write_log(app.handle(), "INFO", "Relay v0.5.0 started");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
