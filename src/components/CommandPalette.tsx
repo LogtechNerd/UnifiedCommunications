@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, RotateCw, Search, Settings, Sun } from 'lucide-react';
-import type { EnabledPlatforms, Platform } from '../types';
-import { ALL_PLATFORMS, PLATFORM_META, PlatformIcon } from './PlatformIcon';
+import { MailPlus, Moon, RotateCw, Search, Settings, Sun } from 'lucide-react';
+import type { ServiceDescriptor } from '../types';
+import { PlatformIcon } from './PlatformIcon';
 
 interface Props {
-  enabledPlatforms: EnabledPlatforms;
-  activePlatform: Platform | null;
-  unreadByPlatform: Record<Platform, number>;
+  visibleServices: ServiceDescriptor[];
+  activeService: ServiceDescriptor | null;
+  unreadByService: Record<string, number>;
   theme: 'light' | 'dark';
-  onSelectPlatform: (p: Platform) => void;
+  onSelectService: (serviceId: string) => void;
+  onOpenAddEmail: () => void;
   onReloadActive: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -16,11 +17,12 @@ interface Props {
 }
 
 export function CommandPalette({
-  enabledPlatforms,
-  activePlatform,
-  unreadByPlatform,
+  visibleServices,
+  activeService,
+  unreadByService,
   theme,
-  onSelectPlatform,
+  onSelectService,
+  onOpenAddEmail,
   onReloadActive,
   onOpenSettings,
   onToggleTheme,
@@ -39,11 +41,47 @@ export function CommandPalette({
   }, [onClose]);
 
   const q = query.trim().toLowerCase();
-  const visiblePlatforms = ALL_PLATFORMS.filter(
-    (p) =>
-      enabledPlatforms[p] &&
-      (!q || PLATFORM_META[p].name.toLowerCase().includes(q) || p.includes(q))
-  );
+  const matchesQuery = (s: ServiceDescriptor) =>
+    !q ||
+    s.name.toLowerCase().includes(q) ||
+    s.provider.toLowerCase().includes(q) ||
+    s.url.toLowerCase().includes(q) ||
+    (s.shortLabel?.toLowerCase().includes(q) ?? false);
+
+  const shortcutIndexById = new Map<string, number>();
+  visibleServices.forEach((s, idx) => shortcutIndexById.set(s.id, idx));
+
+  const messagingMatches = visibleServices.filter((s) => s.kind === 'messaging' && matchesQuery(s));
+  const emailMatches = visibleServices.filter((s) => s.kind === 'email' && matchesQuery(s));
+
+  const renderItem = (service: ServiceDescriptor) => {
+    const unread = unreadByService[service.id] || 0;
+    const shortcutIdx = shortcutIndexById.get(service.id);
+    return (
+      <button
+        key={service.id}
+        className={`palette-item ${activeService?.id === service.id ? 'highlighted' : ''}`}
+        onClick={() => {
+          onSelectService(service.id);
+          onClose();
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <PlatformIcon platform={service.provider} size={18} colored />
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{service.name}</div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{service.url}</div>
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {unread > 0 && <span className="unread-pill">{unread}</span>}
+          {shortcutIdx !== undefined && shortcutIdx < 9 && (
+            <span className="kbd-hint">Ctrl+{shortcutIdx + 1}</span>
+          )}
+        </div>
+      </button>
+    );
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -53,7 +91,7 @@ export function CommandPalette({
           <input
             ref={inputRef}
             className="palette-input"
-            placeholder="Switch to WhatsApp, Telegram, Teams, LinkedIn…"
+            placeholder="Switch to WhatsApp, Gmail, Outlook, Teams…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -61,38 +99,26 @@ export function CommandPalette({
         </div>
 
         <div className="palette-results">
-          <div className="section-label">Platforms</div>
-          {visiblePlatforms.map((platform, idx) => {
-            const meta = PLATFORM_META[platform];
-            const unread = unreadByPlatform[platform] || 0;
-            return (
-              <button
-                key={platform}
-                className={`palette-item ${activePlatform === platform ? 'highlighted' : ''}`}
-                onClick={() => {
-                  onSelectPlatform(platform);
-                  onClose();
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <PlatformIcon platform={platform} size={18} colored />
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>{meta.name}</div>
-                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{meta.url}</div>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {unread > 0 && <span className="unread-pill">{unread}</span>}
-                  <span className="kbd-hint">Ctrl+{idx + 1}</span>
-                </div>
-              </button>
-            );
-          })}
+          {messagingMatches.length > 0 && (
+            <>
+              <div className="section-label">Messaging</div>
+              {messagingMatches.map(renderItem)}
+            </>
+          )}
+
+          {emailMatches.length > 0 && (
+            <>
+              <div className="section-label" style={{ marginTop: messagingMatches.length > 0 ? 8 : 0 }}>
+                Email Accounts
+              </div>
+              {emailMatches.map(renderItem)}
+            </>
+          )}
 
           <div className="section-label" style={{ marginTop: 8 }}>
             Actions
           </div>
-          {activePlatform && (
+          {activeService && (
             <button
               className="palette-item"
               onClick={() => {
@@ -102,10 +128,22 @@ export function CommandPalette({
             >
               <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
                 <RotateCw size={15} color="var(--accent)" />
-                Reload {PLATFORM_META[activePlatform].name}
+                Reload {activeService.name}
               </span>
             </button>
           )}
+          <button
+            className="palette-item"
+            onClick={() => {
+              onClose();
+              onOpenAddEmail();
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
+              <MailPlus size={15} color="var(--accent)" />
+              Add Email Account…
+            </span>
+          </button>
           <button
             className="palette-item"
             onClick={() => {
@@ -115,7 +153,7 @@ export function CommandPalette({
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 13.5, fontWeight: 500 }}>
               <Settings size={15} color="var(--accent)" />
-              Options &amp; Platform Visibility
+              Options &amp; Accounts
             </span>
           </button>
           <button

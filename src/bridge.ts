@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { Platform, UnreadEventPayload } from './types';
+import type { UnreadEventPayload } from './types';
 
 export interface LogsPayload {
   log_path: string;
@@ -11,9 +11,9 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__);
 }
 
-export async function switchService(serviceId: Platform): Promise<Platform[]> {
+export async function switchService(serviceId: string, url?: string): Promise<string[]> {
   if (!isTauriRuntime()) return [serviceId];
-  return invoke<Platform[]>('switch_service', { serviceId });
+  return invoke<string[]>('switch_service', { serviceId, url: url ?? null });
 }
 
 export async function setOverlayOpen(open: boolean): Promise<void> {
@@ -21,24 +21,29 @@ export async function setOverlayOpen(open: boolean): Promise<void> {
   await invoke('set_overlay_open', { open });
 }
 
-export async function reloadService(serviceId: Platform): Promise<void> {
+export async function reloadService(serviceId: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke('reload_service', { serviceId });
 }
 
-export async function navigateService(serviceId: Platform, direction: 'back' | 'forward'): Promise<void> {
+export async function navigateService(serviceId: string, direction: 'back' | 'forward'): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke('navigate_service', { serviceId, direction });
 }
 
-export async function resetServiceHome(serviceId: Platform): Promise<void> {
+export async function resetServiceHome(serviceId: string, url?: string): Promise<void> {
   if (!isTauriRuntime()) return;
-  await invoke('reset_service_home', { serviceId });
+  await invoke('reset_service_home', { serviceId, url: url ?? null });
 }
 
-export async function hibernateService(serviceId: Platform): Promise<Platform[]> {
+export async function hibernateService(serviceId: string): Promise<string[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<Platform[]>('hibernate_service', { serviceId });
+  return invoke<string[]>('hibernate_service', { serviceId });
+}
+
+export async function removeService(serviceId: string): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<string[]>('remove_service', { serviceId });
 }
 
 export async function getLogs(): Promise<LogsPayload> {

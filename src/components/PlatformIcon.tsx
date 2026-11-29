@@ -1,6 +1,13 @@
-import type { Platform } from '../types';
+import type { EmailProvider, Platform, ServiceProvider } from '../types';
 
 export const ALL_PLATFORMS: Platform[] = ['whatsapp', 'telegram', 'teams', 'linkedin'];
+
+export const ALL_EMAIL_PROVIDERS: EmailProvider[] = [
+  'gmail',
+  'google_workspace',
+  'outlook_work',
+  'outlook_personal',
+];
 
 export const PLATFORM_META: Record<
   Platform,
@@ -36,14 +43,71 @@ export const PLATFORM_META: Record<
   },
 };
 
+export const EMAIL_PROVIDER_META: Record<
+  EmailProvider,
+  {
+    name: string;
+    defaultAccountName: string;
+    defaultShortLabel: string;
+    color: string;
+    url: string;
+    hostLabel: string;
+    description: string;
+  }
+> = {
+  gmail: {
+    name: 'Gmail',
+    defaultAccountName: 'Personal Gmail',
+    defaultShortLabel: 'Pers',
+    color: '#EA4335',
+    url: 'https://mail.google.com/mail/',
+    hostLabel: 'mail.google.com',
+    description: 'Personal Gmail web inbox in an isolated session',
+  },
+  google_workspace: {
+    name: 'Google Workspace',
+    defaultAccountName: 'Work Gmail',
+    defaultShortLabel: 'Work',
+    color: '#1A73E8',
+    url: 'https://mail.google.com/mail/',
+    hostLabel: 'mail.google.com',
+    description: 'Professional Google Workspace Mail in its own isolated profile',
+  },
+  outlook_work: {
+    name: 'Outlook (Work / 365)',
+    defaultAccountName: 'Work Outlook',
+    defaultShortLabel: 'Work',
+    color: '#0078D4',
+    url: 'https://outlook.office.com/mail/',
+    hostLabel: 'outlook.office.com',
+    description: 'Professional Microsoft 365 Outlook with corporate SSO',
+  },
+  outlook_personal: {
+    name: 'Outlook (Personal)',
+    defaultAccountName: 'Personal Outlook',
+    defaultShortLabel: 'Pers',
+    color: '#0F6CBD',
+    url: 'https://outlook.live.com/mail/',
+    hostLabel: 'outlook.live.com',
+    description: 'Personal Outlook.com / Live / Hotmail web inbox',
+  },
+};
+
+export function getProviderColor(provider: ServiceProvider): string {
+  if (provider in PLATFORM_META) {
+    return PLATFORM_META[provider as Platform].color;
+  }
+  return EMAIL_PROVIDER_META[provider as EmailProvider].color;
+}
+
 interface Props {
-  platform: Platform;
+  platform: ServiceProvider;
   size?: number;
   colored?: boolean;
 }
 
 export function PlatformIcon({ platform, size = 18, colored = false }: Props) {
-  const fill = colored ? PLATFORM_META[platform].color : 'currentColor';
+  const fill = colored ? getProviderColor(platform) : 'currentColor';
 
   switch (platform) {
     case 'whatsapp':
@@ -87,6 +151,97 @@ export function PlatformIcon({ platform, size = 18, colored = false }: Props) {
             d="M19.5 3h-15A1.5 1.5 0 0 0 3 4.5v15A1.5 1.5 0 0 0 4.5 21h15a1.5 1.5 0 0 0 1.5-1.5v-15A1.5 1.5 0 0 0 19.5 3ZM8.34 18.34H5.67V9.75h2.67v8.59ZM7 8.58a1.55 1.55 0 1 1 0-3.1 1.55 1.55 0 0 1 0 3.1Zm11.34 9.76h-2.67v-4.18c0-1-.02-2.28-1.39-2.28-1.39 0-1.6 1.09-1.6 2.21v4.25h-2.67V9.75h2.56v1.17h.04c.36-.67 1.23-1.39 2.53-1.39 2.71 0 3.21 1.78 3.21 4.1v4.71Z"
             fill={fill}
           />
+        </svg>
+      );
+
+    case 'gmail':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          {colored ? (
+            <>
+              <path
+                d="M3.5 19.5h3.25V11.2L2.5 8.1v9.9c0 .83.67 1.5 1.5 1.5Z"
+                fill="#4285F4"
+              />
+              <path
+                d="M17.25 19.5h3.25c.83 0 1.5-.67 1.5-1.5V8.1l-4.75 3.1v8.3Z"
+                fill="#34A853"
+              />
+              <path
+                d="M17.25 6.35v4.85L22 8.1V6.5c0-1.85-2.12-2.9-3.6-1.8l-1.15.86v.79Z"
+                fill="#FBBC05"
+              />
+              <path
+                d="M6.75 11.2V6.35L12 10.28l5.25-3.93v4.85L12 15.13 6.75 11.2Z"
+                fill="#EA4335"
+              />
+              <path
+                d="M2.5 6.5v1.6l4.25 3.1V6.35L5.6 5.49C4.12 4.39 2.5 5.44 2.5 6.5Z"
+                fill="#C5221F"
+              />
+            </>
+          ) : (
+            <path
+              d="M20 4.5H4A1.75 1.75 0 0 0 2.25 6.25v11.5c0 .97.78 1.75 1.75 1.75h16c.97 0 1.75-.78 1.75-1.75V6.25C21.75 5.28 20.97 4.5 20 4.5Zm0 3.35-8 5.4-8-5.4V6.25l8 5.4 8-5.4v1.6Z"
+              fill={fill}
+            />
+          )}
+        </svg>
+      );
+
+    case 'google_workspace':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect
+            x="2.25"
+            y="4.5"
+            width="19.5"
+            height="15"
+            rx="2.75"
+            fill={colored ? '#1A73E8' : fill}
+            opacity={colored ? 1 : 0.9}
+          />
+          <path
+            d="M4.5 7.25 12 12.6l7.5-5.35"
+            stroke="#FFFFFF"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          {colored && (
+            <>
+              <circle cx="18.75" cy="17.75" r="3.75" fill="#FFFFFF" />
+              <circle cx="18.75" cy="17.75" r="2.75" fill="#34A853" />
+              <path
+                d="M17.55 17.75l.85.85 1.65-1.7"
+                stroke="#FFFFFF"
+                strokeWidth="1.25"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </>
+          )}
+        </svg>
+      );
+
+    case 'outlook_work':
+    case 'outlook_personal':
+      return (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M11 6.25h9.25c.69 0 1.25.56 1.25 1.25v9.5c0 .69-.56 1.25-1.25 1.25H11v-12Z"
+            fill={fill}
+            opacity="0.72"
+          />
+          <path
+            d="M11 8.1 16.25 11.75 21.5 8.1"
+            stroke="#FFFFFF"
+            strokeWidth="1.35"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <rect x="2.5" y="5.25" width="11.5" height="13.5" rx="2.4" fill={fill} />
+          <ellipse cx="8.25" cy="12" rx="2.9" ry="3.4" stroke="#FFFFFF" strokeWidth="1.8" />
         </svg>
       );
   }
