@@ -2,16 +2,27 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::webview::WebviewBuilder;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl, WindowEvent};
 use url::Url;
 
 const RAIL_WIDTH: f64 = 68.0;
 const TOPBAR_HEIGHT: f64 = 42.0;
 const MAX_LOG_ENTRIES: usize = 200;
+
+/// Strict allowlist of official messaging & webmail hosts that Relay is permitted to load.
+const ALLOWED_SERVICE_HOSTS: &[&str] = &[
+    "web.whatsapp.com",
+    "web.telegram.org",
+    "teams.microsoft.com",
+    "www.linkedin.com",
+    "mail.google.com",
+    "outlook.office.com",
+    "outlook.live.com",
+];
 
 struct ShellState {
     active_service: Mutex<Option<String>>,
@@ -53,10 +64,26 @@ fn is_valid_service_id(service_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn validate_https_url(raw_url: &str) -> Result<Url, String> {
+fn require_main_webview(webview: &Webview) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Unauthorized caller webview".to_string());
+    }
+    Ok(())
+}
+
+fn validate_service_url(raw_url: &str) -> Result<Url, String> {
     let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
     if parsed.scheme() != "https" {
         return Err(format!("Only https:// URLs are supported (got {})", parsed.scheme()));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URLs with embedded credentials are not allowed".to_string());
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL must include a valid host".to_string())?;
+    if !ALLOWED_SERVICE_HOSTS.contains(&host) {
+        return Err(format!("Host '{host}' is not in Relay's allowed service list"));
     }
     Ok(parsed)
 }
@@ -67,7 +94,7 @@ fn resolve_service_url(
     url_override: Option<&str>,
 ) -> Result<Url, String> {
     if let Some(raw) = url_override {
-        let parsed = validate_https_url(raw)?;
+        let parsed = validate_service_url(raw)?;
         let state = app.state::<ShellState>();
         if let Ok(mut urls) = state.service_urls.lock() {
             urls.insert(service_id.to_string(), parsed.as_str().to_string());
@@ -78,12 +105,12 @@ fn resolve_service_url(
     let state = app.state::<ShellState>();
     if let Ok(urls) = state.service_urls.lock() {
         if let Some(saved) = urls.get(service_id) {
-            return validate_https_url(saved);
+            return validate_service_url(saved);
         }
     }
 
     if let Some(builtin) = builtin_service_url(service_id) {
-        return validate_https_url(builtin);
+        return validate_service_url(builtin);
     }
 
     Err(format!("Unknown service: {service_id}"))
@@ -105,6 +132,26 @@ fn clean_path(p: PathBuf) -> PathBuf {
     p
 }
 
+/// Restrict directory permissions to owner-only (`0700`) on Unix (macOS/Linux).
+#[cfg(unix)]
+fn restrict_dir_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_dir_permissions(_path: &Path) {}
+
+/// Restrict file permissions to owner-only (`0600`) on Unix (macOS/Linux).
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) {}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -125,7 +172,8 @@ fn write_log(app: &AppHandle, level: &str, msg: &str) {
 
     let path_opt = state.log_path.lock().ok().and_then(|g| g.clone());
     if let Some(path) = path_opt {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+            restrict_file_permissions(&path);
             let _ = writeln!(f, "{line}");
         }
     }
@@ -251,9 +299,9 @@ fn ensure_service_webview(
 
     let label = webview_label(service_id);
     if app.get_webview(&label).is_some() {
-        // Still record url_override if provided so reset_service_home always has it
+        // Still validate and record url_override if provided so reset_service_home always has it
         if let Some(raw) = url_override {
-            let _ = resolve_service_url(app, service_id, Some(raw));
+            let _ = resolve_service_url(app, service_id, Some(raw))?;
         }
         return Ok(());
     }
@@ -265,24 +313,26 @@ fn ensure_service_webview(
         .ok_or_else(|| "Main window not found".to_string())?;
     let (pos, size) = compute_content_bounds(app)?;
 
-    let data_dir = app
+    let profiles_root = app
         .path()
         .app_data_dir()
         .map(clean_path)
-        .map(|d| d.join("profiles").join(service_id))
+        .map(|d| d.join("profiles"))
         .map_err(|e| format!("Failed to resolve profile directory: {e}"))?;
+    let data_dir = profiles_root.join(service_id);
     let _ = fs::create_dir_all(&data_dir);
+    restrict_dir_permissions(&profiles_root);
+    restrict_dir_permissions(&data_dir);
 
     write_log(
         app,
         "INFO",
         &format!(
-            "Creating child webview '{label}' -> {raw_url_display} at ({:.0},{:.0}) {:.0}x{:.0}, profile={}",
+            "Creating child webview '{label}' -> {raw_url_display} at ({:.0},{:.0}) {:.0}x{:.0}",
             pos.x,
             pos.y,
             size.width,
             size.height,
-            data_dir.display()
         ),
     );
 
@@ -293,7 +343,9 @@ fn ensure_service_webview(
         .data_directory(data_dir)
         .on_document_title_changed(move |_webview, title| {
             let count = parse_unread_from_title(&title);
-            let _ = app_handle.emit(
+            // Deliver title/unread updates strictly to the trusted "main" shell webview
+            let _ = app_handle.emit_to(
+                "main",
                 "service:unread",
                 UnreadEvent {
                     service: svc_name.clone(),
@@ -333,9 +385,11 @@ fn ensure_service_webview(
 #[tauri::command]
 async fn switch_service(
     app: AppHandle,
+    webview: Webview,
     service_id: String,
     url: Option<String>,
 ) -> Result<Vec<String>, String> {
+    require_main_webview(&webview)?;
     write_log(&app, "INFO", &format!("switch_service -> {service_id}"));
     ensure_service_webview(&app, &service_id, url.as_deref())?;
 
@@ -356,17 +410,24 @@ async fn switch_service(
 }
 
 #[tauri::command]
-async fn set_overlay_open(app: AppHandle, open: bool) {
+async fn set_overlay_open(app: AppHandle, webview: Webview, open: bool) -> Result<(), String> {
+    require_main_webview(&webview)?;
     write_log(&app, "INFO", &format!("set_overlay_open -> {open}"));
     let state = app.state::<ShellState>();
     if let Ok(mut flag) = state.overlay_open.lock() {
         *flag = open;
     };
     sync_visibility(&app);
+    Ok(())
 }
 
 #[tauri::command]
-async fn reload_service(app: AppHandle, service_id: String) -> Result<(), String> {
+async fn reload_service(
+    app: AppHandle,
+    webview: Webview,
+    service_id: String,
+) -> Result<(), String> {
+    require_main_webview(&webview)?;
     write_log(&app, "INFO", &format!("reload_service -> {service_id}"));
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
         wv.reload().map_err(|e| {
@@ -379,7 +440,13 @@ async fn reload_service(app: AppHandle, service_id: String) -> Result<(), String
 }
 
 #[tauri::command]
-async fn navigate_service(app: AppHandle, service_id: String, direction: String) -> Result<(), String> {
+async fn navigate_service(
+    app: AppHandle,
+    webview: Webview,
+    service_id: String,
+    direction: String,
+) -> Result<(), String> {
+    require_main_webview(&webview)?;
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
         let js = match direction.as_str() {
             "back" => "window.history.back()",
@@ -398,9 +465,11 @@ async fn navigate_service(app: AppHandle, service_id: String, direction: String)
 #[tauri::command]
 async fn reset_service_home(
     app: AppHandle,
+    webview: Webview,
     service_id: String,
     url: Option<String>,
 ) -> Result<(), String> {
+    require_main_webview(&webview)?;
     write_log(&app, "INFO", &format!("reset_service_home -> {service_id}"));
     let parsed_url = resolve_service_url(&app, &service_id, url.as_deref())?;
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
@@ -414,7 +483,12 @@ async fn reset_service_home(
 }
 
 #[tauri::command]
-async fn hibernate_service(app: AppHandle, service_id: String) -> Result<Vec<String>, String> {
+async fn hibernate_service(
+    app: AppHandle,
+    webview: Webview,
+    service_id: String,
+) -> Result<Vec<String>, String> {
+    require_main_webview(&webview)?;
     write_log(&app, "INFO", &format!("hibernate_service -> {service_id}"));
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
         let _ = wv.close();
@@ -437,7 +511,12 @@ async fn hibernate_service(app: AppHandle, service_id: String) -> Result<Vec<Str
 }
 
 #[tauri::command]
-async fn remove_service(app: AppHandle, service_id: String) -> Result<Vec<String>, String> {
+async fn remove_service(
+    app: AppHandle,
+    webview: Webview,
+    service_id: String,
+) -> Result<Vec<String>, String> {
+    require_main_webview(&webview)?;
     if !is_valid_service_id(&service_id) {
         return Err(format!("Invalid service id: {service_id}"));
     }
@@ -473,7 +552,7 @@ async fn remove_service(app: AppHandle, service_id: String) -> Result<Vec<String
                     write_log(
                         &app,
                         "WARN",
-                        &format!("Could not immediately remove profile {}: {e}", data_dir.display()),
+                        &format!("Could not immediately remove profile for {service_id}: {e}"),
                     );
                 }
             }
@@ -489,7 +568,8 @@ async fn remove_service(app: AppHandle, service_id: String) -> Result<Vec<String
 }
 
 #[tauri::command]
-async fn get_logs(app: AppHandle) -> LogsPayload {
+async fn get_logs(app: AppHandle, webview: Webview) -> Result<LogsPayload, String> {
+    require_main_webview(&webview)?;
     let state = app.state::<ShellState>();
     let log_path = state
         .log_path
@@ -502,25 +582,35 @@ async fn get_logs(app: AppHandle) -> LogsPayload {
         .lock()
         .map(|g| g.iter().cloned().collect())
         .unwrap_or_default();
-    LogsPayload { log_path, entries }
+    Ok(LogsPayload { log_path, entries })
 }
 
 #[tauri::command]
-async fn clear_logs(app: AppHandle) {
+async fn clear_logs(app: AppHandle, webview: Webview) -> Result<(), String> {
+    require_main_webview(&webview)?;
     let state = app.state::<ShellState>();
     if let Ok(mut logs) = state.logs.lock() {
         logs.clear();
     };
     let path_opt = state.log_path.lock().ok().and_then(|g| g.clone());
     if let Some(path) = path_opt {
-        let _ = fs::write(path, "");
+        let _ = fs::write(&path, "");
+        restrict_file_permissions(&path);
     }
     write_log(&app, "INFO", "Logs cleared by user");
+    Ok(())
 }
 
 #[tauri::command]
-async fn append_client_log(app: AppHandle, level: String, message: String) {
+async fn append_client_log(
+    app: AppHandle,
+    webview: Webview,
+    level: String,
+    message: String,
+) -> Result<(), String> {
+    require_main_webview(&webview)?;
     write_log(&app, &level, &format!("[UI] {message}"));
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -537,13 +627,14 @@ pub fn run() {
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir().map(clean_path) {
                 let _ = fs::create_dir_all(&dir);
+                restrict_dir_permissions(&dir);
                 let log_file = dir.join("relay.log");
                 let state = app.state::<ShellState>();
                 if let Ok(mut lp) = state.log_path.lock() {
                     *lp = Some(log_file);
                 };
             }
-            write_log(app.handle(), "INFO", "Relay v0.5.0 started");
+            write_log(app.handle(), "INFO", "Relay v0.5.1 started");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -608,5 +699,23 @@ mod tests {
         assert!(!is_valid_service_id(""));
         assert!(!is_valid_service_id("../evil"));
         assert!(!is_valid_service_id("foo/bar"));
+    }
+
+    #[test]
+    fn enforces_strict_https_host_allowlist() {
+        assert!(validate_service_url("https://mail.google.com/mail/").is_ok());
+        assert!(validate_service_url("https://outlook.office.com/mail/").is_ok());
+        assert!(validate_service_url("https://outlook.live.com/mail/").is_ok());
+        assert!(validate_service_url("https://web.whatsapp.com").is_ok());
+        assert!(validate_service_url("https://web.telegram.org/a/").is_ok());
+        assert!(validate_service_url("https://teams.microsoft.com").is_ok());
+        assert!(validate_service_url("https://www.linkedin.com/messaging/").is_ok());
+
+        // Reject untrusted hosts, HTTP, and credential-embedded URLs
+        assert!(validate_service_url("https://evil.example.com/mail/").is_err());
+        assert!(validate_service_url("https://mail.google.com.evil.com/").is_err());
+        assert!(validate_service_url("http://mail.google.com/mail/").is_err());
+        assert!(validate_service_url("https://user:pass@mail.google.com/mail/").is_err());
+        assert!(validate_service_url("javascript:alert(1)").is_err());
     }
 }

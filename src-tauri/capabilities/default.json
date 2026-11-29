@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop capabilities for Relay",
-  "windows": ["main"],
+  "description": "Default desktop capabilities strictly scoped to the Relay main shell webview",
+  "webviews": ["main"],
   "permissions": ["core:default"]
 }
