@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl, WindowEvent};
 use url::Url;
 
@@ -334,6 +334,48 @@ fn resize_all_services(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn bring_webview_to_front(wv: &Webview) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: *mut std::ffi::c_void,
+            hwnd_insert_after: *mut std::ffi::c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+
+    let _ = wv.with_webview(|platform_wv| {
+        let controller = platform_wv.controller();
+        unsafe {
+            let mut hwnd = std::mem::zeroed();
+            if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.0.is_null() {
+                SetWindowPos(
+                    hwnd.0,
+                    std::ptr::null_mut(), // HWND_TOP
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+            }
+            let _ = controller.SetIsVisible(true);
+            let _ = controller.NotifyParentWindowPositionChanged();
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn bring_webview_to_front(_wv: &Webview) {}
+
 fn sync_visibility(app: &AppHandle) {
     let state = app.state::<ShellState>();
     let overlay_open = state.overlay_open.lock().map(|g| *g).unwrap_or(false);
@@ -344,16 +386,36 @@ fn sync_visibility(app: &AppHandle) {
         .map(|s| s.iter().cloned().collect())
         .unwrap_or_default();
 
-    for service_id in loaded {
-        if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
-            let should_show = !overlay_open && active.as_deref() == Some(service_id.as_str());
-            if should_show {
-                if let Err(e) = wv.show() {
-                    write_log(app, "WARN", &format!("show failed for {service_id}: {e}"));
+    // 1. Hide all non-active services first so hiding a previously focused child
+    //    cannot disturb focus or Win32 Z-order of the newly active service.
+    for service_id in &loaded {
+        let should_show = !overlay_open && active.as_deref() == Some(service_id.as_str());
+        if !should_show {
+            if let Some(wv) = app.get_webview(&webview_label(service_id)) {
+                if let Err(e) = wv.hide() {
+                    write_log(app, "WARN", &format!("hide failed for {service_id}: {e}"));
                 }
+            }
+        }
+    }
+
+    // 2. Position, show, raise to top of Z-order (Windows HWND_TOP), and focus the active service.
+    if !overlay_open {
+        if let Some(active_id) = active.as_deref() {
+            if let Some(wv) = app.get_webview(&webview_label(active_id)) {
+                if let Ok((pos, size)) = compute_content_bounds(app) {
+                    if let Err(e) = wv.set_position(pos) {
+                        write_log(app, "WARN", &format!("set_position failed for {active_id}: {e}"));
+                    }
+                    if let Err(e) = wv.set_size(size) {
+                        write_log(app, "WARN", &format!("set_size failed for {active_id}: {e}"));
+                    }
+                }
+                if let Err(e) = wv.show() {
+                    write_log(app, "WARN", &format!("show failed for {active_id}: {e}"));
+                }
+                bring_webview_to_front(&wv);
                 let _ = wv.set_focus();
-            } else if let Err(e) = wv.hide() {
-                write_log(app, "WARN", &format!("hide failed for {service_id}: {e}"));
             }
         }
     }
@@ -410,7 +472,9 @@ fn ensure_service_webview(
     let app_handle = app.clone();
     let new_window_app_handle = app.clone();
     let nav_app_handle = app.clone();
+    let load_app_handle = app.clone();
     let svc_name = service_id.to_string();
+    let load_svc_name = service_id.to_string();
 
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
         .data_directory(data_dir)
@@ -429,6 +493,16 @@ fn ensure_service_webview(
                 return false;
             }
             true
+        })
+        .on_page_load(move |_webview, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                let host = payload.url().host_str().unwrap_or(payload.url().scheme());
+                write_log(
+                    &load_app_handle,
+                    "INFO",
+                    &format!("Page loaded for '{load_svc_name}' ({host})"),
+                );
+            }
         })
         .on_document_title_changed(move |_webview, title| {
             let count = parse_unread_from_title(&title);
@@ -480,14 +554,15 @@ async fn switch_service(
 ) -> Result<Vec<String>, String> {
     require_main_webview(&webview)?;
     write_log(&app, "INFO", &format!("switch_service -> {service_id}"));
-    ensure_service_webview(&app, &service_id, url.as_deref())?;
 
+    // Record the user's latest target service BEFORE creating/attaching so rapid tab switches
+    // never let an earlier slow webview creation overwrite a newer active selection.
     let state = app.state::<ShellState>();
     if let Ok(mut active) = state.active_service.lock() {
-        *active = Some(service_id);
+        *active = Some(service_id.clone());
     };
 
-    resize_all_services(&app);
+    ensure_service_webview(&app, &service_id, url.as_deref())?;
     sync_visibility(&app);
 
     let loaded = state
@@ -525,6 +600,7 @@ async fn reload_service(
             err
         })?;
     }
+    sync_visibility(&app);
     Ok(())
 }
 
@@ -568,6 +644,7 @@ async fn reset_service_home(
             err
         })?;
     }
+    sync_visibility(&app);
     Ok(())
 }
 
@@ -723,7 +800,7 @@ pub fn run() {
                     *lp = Some(log_file);
                 };
             }
-            write_log(app.handle(), "INFO", "Relay v0.5.2 started");
+            write_log(app.handle(), "INFO", "Relay v0.5.3 started");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
