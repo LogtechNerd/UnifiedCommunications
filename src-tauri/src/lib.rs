@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::webview::WebviewBuilder;
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl, WindowEvent};
 use url::Url;
 
@@ -114,6 +114,77 @@ fn resolve_service_url(
     }
 
     Err(format!("Unknown service: {service_id}"))
+}
+
+/// Only allow http://, https://, and mailto: URLs to be handed off to the OS default browser/handler.
+/// Blocks dangerous schemes like file://, javascript:, data:, or custom OS handlers.
+fn is_safe_external_url(url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => url.host_str().is_some(),
+        "mailto" => true,
+        _ => false,
+    }
+}
+
+/// Detect OAuth / SSO sign-in popups that need `window.opener` to communicate back
+/// to the parent service webview instead of opening in an external browser.
+fn is_auth_popup_url(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if matches!(
+        host,
+        "login.microsoftonline.com"
+            | "login.live.com"
+            | "login.microsoft.com"
+            | "sts.windows.net"
+    ) {
+        return true;
+    }
+    if host == "accounts.google.com" {
+        let path = url.path();
+        return path.starts_with("/o/oauth2")
+            || path.starts_with("/signin")
+            || path.starts_with("/v3/signin")
+            || path.starts_with("/ServiceLogin")
+            || path.starts_with("/AccountChooser")
+            || path.starts_with("/InteractiveLogin");
+    }
+    false
+}
+
+/// Open a safe external URL in the user's default desktop browser on a background thread
+/// so the webview UI thread is never blocked.
+fn open_external_url(app: &AppHandle, url: Url) {
+    if !is_safe_external_url(&url) {
+        write_log(
+            app,
+            "WARN",
+            &format!("Blocked external URL with unsupported scheme: {}", url.scheme()),
+        );
+        return;
+    }
+    let target = url.to_string();
+    let log_host = url.host_str().unwrap_or(url.scheme()).to_string();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = open::that_detached(&target) {
+            write_log(
+                &handle,
+                "ERROR",
+                &format!("Failed to open external link ({log_host}): {e}"),
+            );
+        } else {
+            write_log(
+                &handle,
+                "INFO",
+                &format!("Opened external link in default browser ({log_host})"),
+            );
+        }
+    });
 }
 
 fn webview_label(service_id: &str) -> String {
@@ -337,10 +408,28 @@ fn ensure_service_webview(
     );
 
     let app_handle = app.clone();
+    let new_window_app_handle = app.clone();
+    let nav_app_handle = app.clone();
     let svc_name = service_id.to_string();
 
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
         .data_directory(data_dir)
+        .on_new_window(move |url, _features| {
+            if is_auth_popup_url(&url) {
+                return NewWindowResponse::Allow;
+            }
+            if is_safe_external_url(&url) {
+                open_external_url(&new_window_app_handle, url);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_navigation(move |url| {
+            if url.scheme() == "mailto" {
+                open_external_url(&nav_app_handle, url.clone());
+                return false;
+            }
+            true
+        })
         .on_document_title_changed(move |_webview, title| {
             let count = parse_unread_from_title(&title);
             // Deliver title/unread updates strictly to the trusted "main" shell webview
@@ -634,7 +723,7 @@ pub fn run() {
                     *lp = Some(log_file);
                 };
             }
-            write_log(app.handle(), "INFO", "Relay v0.5.1 started");
+            write_log(app.handle(), "INFO", "Relay v0.5.2 started");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -717,5 +806,35 @@ mod tests {
         assert!(validate_service_url("http://mail.google.com/mail/").is_err());
         assert!(validate_service_url("https://user:pass@mail.google.com/mail/").is_err());
         assert!(validate_service_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn validates_safe_external_urls() {
+        assert!(is_safe_external_url(&Url::parse("https://example.com/path?a=1&b=2").unwrap()));
+        assert!(is_safe_external_url(&Url::parse("http://example.com").unwrap()));
+        assert!(is_safe_external_url(&Url::parse("mailto:user@example.com").unwrap()));
+
+        assert!(!is_safe_external_url(&Url::parse("file:///etc/passwd").unwrap()));
+        assert!(!is_safe_external_url(&Url::parse("javascript:alert(1)").unwrap()));
+        assert!(!is_safe_external_url(&Url::parse("data:text/html,hi").unwrap()));
+        assert!(!is_safe_external_url(&Url::parse("about:blank").unwrap()));
+    }
+
+    #[test]
+    fn detects_auth_popup_urls() {
+        assert!(is_auth_popup_url(
+            &Url::parse("https://login.microsoftonline.com/common/oauth2/authorize").unwrap()
+        ));
+        assert!(is_auth_popup_url(
+            &Url::parse("https://accounts.google.com/o/oauth2/v2/auth").unwrap()
+        ));
+        assert!(is_auth_popup_url(
+            &Url::parse("https://accounts.google.com/v3/signin/identifier").unwrap()
+        ));
+
+        // Regular links should open in the default browser, not as auth popups
+        assert!(!is_auth_popup_url(&Url::parse("https://github.com/LogtechNerd/UnifiedCommunications").unwrap()));
+        assert!(!is_auth_popup_url(&Url::parse("https://docs.google.com/document/d/123").unwrap()));
+        assert!(!is_auth_popup_url(&Url::parse("http://login.microsoftonline.com/").unwrap()));
     }
 }

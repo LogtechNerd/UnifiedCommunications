@@ -49,22 +49,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.5.1
-          releaseName: 'Relay v0.5.1 (Windows & macOS)'
+          tagName: v0.5.2
+          releaseName: 'Relay v0.5.2 (Windows & macOS)'
           releaseBody: |
-            ## Relay v0.5.1 — Security Hardening & Multi-Account Email
+            ## Relay v0.5.2 — Editable Account Tags & External Browser Links
 
             ### Downloads
-            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.1_universal.dmg`
+            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.2_universal.dmg`
               - *First-launch note (unsigned build):* If macOS says the app cannot be verified, drag **Relay.app** to **Applications** and run `xattr -cr /Applications/Relay.app` in Terminal once.
-            - **Windows (x64):** `Relay_0.5.1_x64-setup.exe` *(NSIS)* or `Relay_0.5.1_x64_en-US.msi`
+            - **Windows (x64):** `Relay_0.5.2_x64-setup.exe` *(NSIS)* or `Relay_0.5.2_x64_en-US.msi`
 
-            ### Security Hardening in v0.5.1
-            - **Strict Content Security Policy (CSP)**: Enabled strict `default-src 'self'` CSP on the Relay shell UI and removed all external Google Fonts requests so the shell makes zero external network calls.
-            - **Strict IPC Isolation**: Scoped Tauri capabilities strictly to `"webviews": ["main"]` and added explicit caller-webview verification (`webview.label() == "main"`) to every Rust command so child service webviews can never invoke shell commands.
-            - **Strict Service Host Allowlist**: Locked backend URL validation to an explicit allowlist of official messaging & webmail hosts (`web.whatsapp.com`, `web.telegram.org`, `teams.microsoft.com`, `www.linkedin.com`, `mail.google.com`, `outlook.office.com`, `outlook.live.com`).
-            - **Scoped Event Delivery**: Restricted `service:unread` title updates with `emit_to("main", ...)` so inbox titles/addresses are never broadcast to other webviews.
-            - **Owner-Only Profile & Log Permissions**: Enforced `0700` permissions on profile directories and `0600` on `relay.log` on macOS/Linux.
+            ### What's New in v0.5.2
+            - **Editable Email Account Tags & Names**: Click any account's sidebar tag pill (e.g., `WORK`) or the Edit button in **Options & Accounts** to rename the tag (e.g., `SFL`) and account name inline without interrupting running sessions.
+            - **Open Links in Default Desktop Browser**: Clicking external links (`http://`, `https://`, `mailto:`) inside Gmail, Google Workspace, Outlook, WhatsApp, Telegram, Teams, or LinkedIn now opens them directly in your system's default web browser while keeping Microsoft/Google OAuth & SSO popups in-app.
           releaseDraft: false
           prerelease: false
 
@@ -99,22 +96,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.5.1
-          releaseName: 'Relay v0.5.1 (Windows & macOS)'
+          tagName: v0.5.2
+          releaseName: 'Relay v0.5.2 (Windows & macOS)'
           releaseBody: |
-            ## Relay v0.5.1 — Security Hardening & Multi-Account Email
+            ## Relay v0.5.2 — Editable Account Tags & External Browser Links
 
             ### Downloads
-            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.1_universal.dmg`
+            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.2_universal.dmg`
               - *First-launch note (unsigned build):* If macOS says the app cannot be verified, drag **Relay.app** to **Applications** and run `xattr -cr /Applications/Relay.app` in Terminal once.
-            - **Windows (x64):** `Relay_0.5.1_x64-setup.exe` *(NSIS)* or `Relay_0.5.1_x64_en-US.msi`
+            - **Windows (x64):** `Relay_0.5.2_x64-setup.exe` *(NSIS)* or `Relay_0.5.2_x64_en-US.msi`
 
-            ### Security Hardening in v0.5.1
-            - **Strict Content Security Policy (CSP)**: Enabled strict `default-src 'self'` CSP on the Relay shell UI and removed all external Google Fonts requests so the shell makes zero external network calls.
-            - **Strict IPC Isolation**: Scoped Tauri capabilities strictly to `"webviews": ["main"]` and added explicit caller-webview verification (`webview.label() == "main"`) to every Rust command so child service webviews can never invoke shell commands.
-            - **Strict Service Host Allowlist**: Locked backend URL validation to an explicit allowlist of official messaging & webmail hosts (`web.whatsapp.com`, `web.telegram.org`, `teams.microsoft.com`, `www.linkedin.com`, `mail.google.com`, `outlook.office.com`, `outlook.live.com`).
-            - **Scoped Event Delivery**: Restricted `service:unread` title updates with `emit_to("main", ...)` so inbox titles/addresses are never broadcast to other webviews.
-            - **Owner-Only Profile & Log Permissions**: Enforced `0700` permissions on profile directories and `0600` on `relay.log` on macOS/Linux.
+            ### What's New in v0.5.2
+            - **Editable Email Account Tags & Names**: Click any account's sidebar tag pill (e.g., `WORK`) or the Edit button in **Options & Accounts** to rename the tag (e.g., `SFL`) and account name inline without interrupting running sessions.
+            - **Open Links in Default Desktop Browser**: Clicking external links (`http://`, `https://`, `mailto:`) inside Gmail, Google Workspace, Outlook, WhatsApp, Telegram, Teams, or LinkedIn now opens them directly in your system's default web browser while keeping Microsoft/Google OAuth & SSO popups in-app.
           releaseDraft: false
           prerelease: false
           args: --target universal-apple-darwin

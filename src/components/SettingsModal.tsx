@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Copy, FileText, Mail, Plus, Power, RefreshCw, RotateCw, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, FileText, Mail, Pencil, Plus, Power, RefreshCw, RotateCw, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { EmailAccount, EnabledPlatforms, Platform } from '../types';
 import { clearLogs, getLogs, type LogsPayload } from '../bridge';
 import { ALL_PLATFORMS, EMAIL_PROVIDER_META, PLATFORM_META, PlatformIcon } from './PlatformIcon';
@@ -10,6 +10,7 @@ interface Props {
   loadedServices: string[];
   onTogglePlatform: (platform: Platform) => void;
   onToggleEmailAccount: (accountId: string) => void;
+  onUpdateEmailAccount: (accountId: string, updates: { name: string; shortLabel: string }) => void;
   onRemoveEmailAccount: (accountId: string) => void;
   onOpenAddEmail: () => void;
   onReloadService: (serviceId: string) => void;
@@ -23,6 +24,7 @@ export function SettingsModal({
   loadedServices,
   onTogglePlatform,
   onToggleEmailAccount,
+  onUpdateEmailAccount,
   onRemoveEmailAccount,
   onOpenAddEmail,
   onReloadService,
@@ -31,6 +33,12 @@ export function SettingsModal({
 }: Props) {
   const [logs, setLogs] = useState<LogsPayload | null>(null);
   const [copied, setCopied] = useState(false);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editShortLabel, setEditShortLabel] = useState('');
+  const [editFocusField, setEditFocusField] = useState<'name' | 'tag'>('tag');
+  const editNameInputRef = useRef<HTMLInputElement>(null);
+  const editTagInputRef = useRef<HTMLInputElement>(null);
 
   const loadLogs = async () => {
     try {
@@ -43,12 +51,47 @@ export function SettingsModal({
 
   useEffect(() => {
     void loadLogs();
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (editingAccountId !== null) {
+          setEditingAccountId(null);
+        } else {
+          onClose();
+        }
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, editingAccountId]);
+
+  useEffect(() => {
+    if (!editingAccountId) return;
+    const target = editFocusField === 'tag' ? editTagInputRef.current : editNameInputRef.current;
+    target?.focus();
+    target?.select();
+  }, [editingAccountId, editFocusField]);
+
+  const startEditingAccount = (account: EmailAccount, focusField: 'name' | 'tag' = 'name') => {
+    setEditingAccountId(account.id);
+    setEditName(account.name);
+    setEditShortLabel(account.shortLabel);
+    setEditFocusField(focusField);
+  };
+
+  const cancelEditingAccount = () => {
+    setEditingAccountId(null);
+  };
+
+  const saveEditingAccount = (accountId: string) => {
+    onUpdateEmailAccount(accountId, {
+      name: editName,
+      shortLabel: editShortLabel,
+    });
+    setEditingAccountId(null);
+  };
 
   const handleCopy = async () => {
     if (!logs) return;
@@ -116,6 +159,79 @@ export function SettingsModal({
                 {emailAccounts.map((account) => {
                   const meta = EMAIL_PROVIDER_META[account.provider];
                   const running = loadedServices.includes(account.id);
+                  const isEditing = editingAccountId === account.id;
+
+                  if (isEditing) {
+                    return (
+                      <form
+                        key={account.id}
+                        className="settings-row settings-row-editing"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          saveEditingAccount(account.id);
+                        }}
+                      >
+                        <div className="settings-row-info" style={{ flex: 1 }}>
+                          <div className="settings-icon-box">
+                            <PlatformIcon platform={account.provider} size={18} colored />
+                          </div>
+                          <div className="settings-edit-fields">
+                            <div className="settings-edit-field" style={{ flex: 1 }}>
+                              <label className="settings-edit-label" htmlFor={`edit-name-${account.id}`}>
+                                Account Name
+                              </label>
+                              <input
+                                ref={editNameInputRef}
+                                id={`edit-name-${account.id}`}
+                                className="text-input settings-edit-input"
+                                type="text"
+                                value={editName}
+                                onChange={(e) => setEditName(e.target.value)}
+                                placeholder={meta.defaultAccountName}
+                                maxLength={40}
+                                required
+                              />
+                            </div>
+                            <div className="settings-edit-field" style={{ width: 92 }}>
+                              <label className="settings-edit-label" htmlFor={`edit-tag-${account.id}`}>
+                                Sidebar Tag
+                              </label>
+                              <input
+                                ref={editTagInputRef}
+                                id={`edit-tag-${account.id}`}
+                                className="text-input settings-edit-input"
+                                type="text"
+                                value={editShortLabel}
+                                onChange={(e) => setEditShortLabel(e.target.value)}
+                                placeholder={meta.defaultShortLabel}
+                                maxLength={5}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, alignSelf: 'flex-end' }}>
+                          <button
+                            type="submit"
+                            className="icon-btn icon-btn-save"
+                            title="Save changes (Enter)"
+                            aria-label={`Save changes for ${account.name}`}
+                          >
+                            <Check size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={cancelEditingAccount}
+                            title="Cancel (Esc)"
+                            aria-label="Cancel editing"
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  }
 
                   return (
                     <div key={account.id} className="settings-row">
@@ -127,7 +243,14 @@ export function SettingsModal({
                           <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                             <span className="settings-row-title">{account.name}</span>
                             {account.shortLabel && (
-                              <span className="status-pill-tag">{account.shortLabel}</span>
+                              <button
+                                type="button"
+                                className="status-pill-tag status-pill-tag-btn"
+                                onClick={() => startEditingAccount(account, 'tag')}
+                                title="Click to rename tag"
+                              >
+                                {account.shortLabel}
+                              </button>
                             )}
                             {running && <span className="status-pill-running">Running</span>}
                           </div>
@@ -156,6 +279,16 @@ export function SettingsModal({
                             </button>
                           </>
                         )}
+
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => startEditingAccount(account, 'tag')}
+                          title={`Edit name & tag for ${account.name}`}
+                          aria-label={`Edit ${account.name}`}
+                        >
+                          <Pencil size={14} />
+                        </button>
 
                         <button
                           className="icon-btn icon-btn-danger"

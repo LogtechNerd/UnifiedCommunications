@@ -709,6 +709,61 @@ button {
   color: var(--text-secondary);
 }
 
+.status-pill-tag-btn {
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.status-pill-tag-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.settings-row-editing {
+  border-color: var(--accent);
+  background: var(--bg-surface);
+}
+
+.settings-edit-fields {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.settings-edit-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.settings-edit-input {
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  border-radius: 7px;
+  width: 100%;
+}
+
+.icon-btn-save {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.icon-btn-save:hover {
+  color: #ffffff;
+  background: var(--accent);
+}
+
 /* Add Email Account Modal */
 .provider-grid {
   display: grid;

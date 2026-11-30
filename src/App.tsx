@@ -287,6 +287,23 @@ export function App() {
     void handleSelectService(id, EMAIL_PROVIDER_META[provider].url);
   };
 
+  const handleUpdateEmailAccount = (
+    accountId: string,
+    updates: { name: string; shortLabel: string }
+  ) => {
+    setEmailAccounts((prev) =>
+      prev.map((a) =>
+        a.id === accountId
+          ? {
+              ...a,
+              name: updates.name.trim() || EMAIL_PROVIDER_META[a.provider].defaultAccountName,
+              shortLabel: updates.shortLabel.trim().slice(0, 5),
+            }
+          : a
+      )
+    );
+  };
+
   const handleToggleEmailAccount = async (accountId: string) => {
     const target = emailAccounts.find((a) => a.id === accountId);
     if (!target) return;
@@ -448,6 +465,7 @@ export function App() {
           loadedServices={loadedServices}
           onTogglePlatform={(p) => void handleTogglePlatform(p)}
           onToggleEmailAccount={(id) => void handleToggleEmailAccount(id)}
+          onUpdateEmailAccount={handleUpdateEmailAccount}
           onRemoveEmailAccount={(id) => void handleRemoveEmailAccount(id)}
           onOpenAddEmail={() => setShowAddEmail(true)}
           onReloadService={(id) => void reloadService(id)}
