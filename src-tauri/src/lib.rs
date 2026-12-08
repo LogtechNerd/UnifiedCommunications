@@ -126,6 +126,13 @@ fn is_safe_external_url(url: &Url) -> bool {
     }
 }
 
+/// Block direct `file://` navigations inside service webviews so dropping a file outside
+/// an active chat/email drop zone never replaces the app with a local file preview.
+/// Standard HTML5 file drag-and-drop uses `DataTransfer.files` and never navigates to `file://`.
+fn is_blocked_service_navigation(url: &Url) -> bool {
+    url.scheme() == "file"
+}
+
 /// Detect OAuth / SSO sign-in popups that need `window.opener` to communicate back
 /// to the parent service webview instead of opening in an external browser.
 fn is_auth_popup_url(url: &Url) -> bool {
@@ -185,6 +192,86 @@ fn open_external_url(app: &AppHandle, url: Url) {
             );
         }
     });
+}
+
+/// Telegram Web A (`web.telegram.org/a/`, built from `telegram-tt`) detects Tauri's injected
+/// `window.isTauri === true` flag and runs `setupTauriListeners()`, which monkey-patches
+/// `window.open` and intercepts `<a target="_blank">` clicks to call `@tauri-apps/plugin-shell`
+/// over Tauri IPC. Because Relay intentionally isolates child service webviews from IPC and does
+/// not expose `plugin-shell`, those link clicks silently fail and never reach `on_new_window`.
+///
+/// This initialization script runs before Telegram's bundle loads and:
+/// 1. Locks `window.open` to the native browser implementation (with a no-op setter so strict-mode
+///    reassignment in `setupTauriListeners()` does not throw), ensuring `window.open(...)` calls
+///    continue to trigger Tauri's `on_new_window` handler.
+/// 2. Registers bubble-phase `click`/`auxclick` handlers on `window` ahead of Telegram's Tauri
+///    listeners so non-`SafeLink` external `<a target="_blank">` (or Ctrl/Cmd/middle-click) links
+///    also route through native `window.open` -> `on_new_window`.
+const TELEGRAM_EXTERNAL_LINK_INIT_SCRIPT: &str = r#"(function () {
+  if (window.__relayTelegramLinkFixInstalled) return;
+  window.__relayTelegramLinkFixInstalled = true;
+
+  const nativeOpen = window.open.bind(window);
+  try {
+    Object.defineProperty(window, 'open', {
+      configurable: false,
+      enumerable: true,
+      get() {
+        return nativeOpen;
+      },
+      set() {},
+    });
+  } catch (_) {}
+
+  function handleExternalAnchorClick(event) {
+    if (event.defaultPrevented) return;
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    const anchor = target.closest('a[href]');
+    if (!anchor) return;
+
+    const isNewTabIntent =
+      anchor.target === '_blank' ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.button === 1;
+    if (!isNewTabIntent) return;
+
+    const rawHref = anchor.getAttribute('href');
+    if (!rawHref) return;
+
+    let parsed;
+    try {
+      parsed = new URL(rawHref, window.location.href);
+    } catch (_) {
+      return;
+    }
+
+    if (
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'mailto:'
+    ) {
+      return;
+    }
+
+    if (
+      parsed.origin === window.location.origin &&
+      parsed.pathname === window.location.pathname
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    nativeOpen(parsed.href, '_blank', 'noopener,noreferrer');
+  }
+
+  window.addEventListener('click', handleExternalAnchorClick);
+  window.addEventListener('auxclick', handleExternalAnchorClick);
+})();"#;
+
+fn needs_telegram_link_bridge(url: &Url) -> bool {
+    url.host_str() == Some("web.telegram.org")
 }
 
 fn webview_label(service_id: &str) -> String {
@@ -476,8 +563,14 @@ fn ensure_service_webview(
     let svc_name = service_id.to_string();
     let load_svc_name = service_id.to_string();
 
+    let use_telegram_link_bridge = needs_telegram_link_bridge(&parsed_url);
+
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
         .data_directory(data_dir)
+        // Disable Tauri's internal drag-drop interception so native OS file drag-and-drop
+        // (from Desktop / File Explorer / Finder) reaches HTML5 drop zones in WhatsApp,
+        // Telegram, Teams, LinkedIn, Gmail, and Outlook across Windows, macOS, and Linux.
+        .disable_drag_drop_handler()
         .on_new_window(move |url, _features| {
             if is_auth_popup_url(&url) {
                 return NewWindowResponse::Allow;
@@ -490,6 +583,14 @@ fn ensure_service_webview(
         .on_navigation(move |url| {
             if url.scheme() == "mailto" {
                 open_external_url(&nav_app_handle, url.clone());
+                return false;
+            }
+            if is_blocked_service_navigation(&url) {
+                write_log(
+                    &nav_app_handle,
+                    "WARN",
+                    &format!("Blocked {}:// navigation in service webview", url.scheme()),
+                );
                 return false;
             }
             true
@@ -517,6 +618,10 @@ fn ensure_service_webview(
                 },
             );
         });
+
+    if use_telegram_link_bridge {
+        builder = builder.initialization_script(TELEGRAM_EXTERNAL_LINK_INIT_SCRIPT);
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -800,7 +905,7 @@ pub fn run() {
                     *lp = Some(log_file);
                 };
             }
-            write_log(app.handle(), "INFO", "Relay v0.5.3 started");
+            write_log(app.handle(), "INFO", "Relay v0.5.4 started");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -913,5 +1018,24 @@ mod tests {
         assert!(!is_auth_popup_url(&Url::parse("https://github.com/LogtechNerd/UnifiedCommunications").unwrap()));
         assert!(!is_auth_popup_url(&Url::parse("https://docs.google.com/document/d/123").unwrap()));
         assert!(!is_auth_popup_url(&Url::parse("http://login.microsoftonline.com/").unwrap()));
+    }
+
+    #[test]
+    fn enables_telegram_link_bridge_only_for_telegram_web() {
+        assert!(needs_telegram_link_bridge(&Url::parse("https://web.telegram.org/a/").unwrap()));
+        assert!(needs_telegram_link_bridge(&Url::parse("https://web.telegram.org/k/").unwrap()));
+        assert!(!needs_telegram_link_bridge(&Url::parse("https://web.whatsapp.com").unwrap()));
+        assert!(!needs_telegram_link_bridge(&Url::parse("https://teams.microsoft.com").unwrap()));
+        assert!(!needs_telegram_link_bridge(&Url::parse("https://web.telegram.org.evil.com/").unwrap()));
+    }
+
+    #[test]
+    fn blocks_file_navigation_in_service_webviews() {
+        assert!(is_blocked_service_navigation(&Url::parse("file:///C:/Users/me/Desktop/report.pdf").unwrap()));
+        assert!(is_blocked_service_navigation(&Url::parse("file:///Users/me/Desktop/photo.png").unwrap()));
+        assert!(!is_blocked_service_navigation(&Url::parse("https://web.whatsapp.com/").unwrap()));
+        assert!(!is_blocked_service_navigation(&Url::parse("https://mail.google.com/mail/u/0/").unwrap()));
+        assert!(!is_blocked_service_navigation(&Url::parse("blob:https://web.telegram.org/1234").unwrap()));
+        assert!(!is_blocked_service_navigation(&Url::parse("about:blank").unwrap()));
     }
 }

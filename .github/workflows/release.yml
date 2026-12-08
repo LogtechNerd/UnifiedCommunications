@@ -49,20 +49,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.5.3
-          releaseName: 'Relay v0.5.3 (Windows & macOS)'
+          tagName: v0.5.4
+          releaseName: 'Relay v0.5.4 (Windows & macOS)'
           releaseBody: |
-            ## Relay v0.5.3 — Windows WebView2 Visibility & Z-Order Fix
+            ## Relay v0.5.4 — Telegram External Links & Native File Drag-and-Drop
 
             ### Downloads
-            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.3_universal.dmg`
+            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.4_universal.dmg`
               - *First-launch note (unsigned build):* If macOS says the app cannot be verified, drag **Relay.app** to **Applications** and run `xattr -cr /Applications/Relay.app` in Terminal once.
-            - **Windows (x64):** `Relay_0.5.3_x64-setup.exe` *(NSIS)* or `Relay_0.5.3_x64_en-US.msi`
+            - **Windows (x64):** `Relay_0.5.4_x64-setup.exe` *(NSIS)* or `Relay_0.5.4_x64_en-US.msi`
 
-            ### Fixed in v0.5.3
-            - **Windows Stuck-on-"Loading..." Fix**: Fixed a Windows WebView2 Z-order and visibility race where switching between accounts (e.g., WhatsApp, Outlook) could leave the active child webview behind the main shell's loading placeholder. Inactive webviews are now hidden before showing the active webview, and Windows explicitly raises the active child webview to `HWND_TOP` and refreshes the WebView2 compositor.
-            - **Rapid Tab Switch Reliability**: Recorded the active target service before webview attachment so rapid switching between tabs cannot overwrite a newer selection.
-            - **Page Load Diagnostics**: Added host-only `Page loaded` entries to `relay.log` for easier troubleshooting.
+            ### What's New & Fixed in v0.5.4
+            - **Telegram External Links Fix**: Fixed hyperlinks in Telegram Web A not opening in your default browser. Telegram Web A detects Tauri's injected `window.isTauri` flag and routes link clicks through `@tauri-apps/plugin-shell` IPC, which Relay intentionally isolates from service webviews. Relay now preserves native `window.open` and routes external Telegram links cleanly to your default browser.
+            - **Native File Drag-and-Drop**: Disabled Tauri's internal drag-and-drop interception so you can drag and drop files directly from your Desktop, File Explorer, or Finder into WhatsApp, Telegram, Teams, LinkedIn, Gmail, Google Workspace, and Outlook chats and emails.
+            - **Drop Safety Guards**: Blocked accidental `file://` navigations when dropping files outside an active drop zone or onto Relay's sidebar/top bar.
           releaseDraft: false
           prerelease: false
 
@@ -97,20 +97,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v0.5.3
-          releaseName: 'Relay v0.5.3 (Windows & macOS)'
+          tagName: v0.5.4
+          releaseName: 'Relay v0.5.4 (Windows & macOS)'
           releaseBody: |
-            ## Relay v0.5.3 — Windows WebView2 Visibility & Z-Order Fix
+            ## Relay v0.5.4 — Telegram External Links & Native File Drag-and-Drop
 
             ### Downloads
-            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.3_universal.dmg`
+            - **macOS (Apple Silicon & Intel Universal):** `Relay_0.5.4_universal.dmg`
               - *First-launch note (unsigned build):* If macOS says the app cannot be verified, drag **Relay.app** to **Applications** and run `xattr -cr /Applications/Relay.app` in Terminal once.
-            - **Windows (x64):** `Relay_0.5.3_x64-setup.exe` *(NSIS)* or `Relay_0.5.3_x64_en-US.msi`
+            - **Windows (x64):** `Relay_0.5.4_x64-setup.exe` *(NSIS)* or `Relay_0.5.4_x64_en-US.msi`
 
-            ### Fixed in v0.5.3
-            - **Windows Stuck-on-"Loading..." Fix**: Fixed a Windows WebView2 Z-order and visibility race where switching between accounts (e.g., WhatsApp, Outlook) could leave the active child webview behind the main shell's loading placeholder. Inactive webviews are now hidden before showing the active webview, and Windows explicitly raises the active child webview to `HWND_TOP` and refreshes the WebView2 compositor.
-            - **Rapid Tab Switch Reliability**: Recorded the active target service before webview attachment so rapid switching between tabs cannot overwrite a newer selection.
-            - **Page Load Diagnostics**: Added host-only `Page loaded` entries to `relay.log` for easier troubleshooting.
+            ### What's New & Fixed in v0.5.4
+            - **Telegram External Links Fix**: Fixed hyperlinks in Telegram Web A not opening in your default browser. Telegram Web A detects Tauri's injected `window.isTauri` flag and routes link clicks through `@tauri-apps/plugin-shell` IPC, which Relay intentionally isolates from service webviews. Relay now preserves native `window.open` and routes external Telegram links cleanly to your default browser.
+            - **Native File Drag-and-Drop**: Disabled Tauri's internal drag-and-drop interception so you can drag and drop files directly from your Desktop, File Explorer, or Finder into WhatsApp, Telegram, Teams, LinkedIn, Gmail, Google Workspace, and Outlook chats and emails.
+            - **Drop Safety Guards**: Blocked accidental `file://` navigations when dropping files outside an active drop zone or onto Relay's sidebar/top bar.
           releaseDraft: false
           prerelease: false
           args: --target universal-apple-darwin

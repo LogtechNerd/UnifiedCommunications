@@ -1,6 +1,6 @@
 [package]
 name = "relay"
-version = "0.5.3"
+version = "0.5.4"
 description = "Relay — Unified Native Desktop Container for Messaging & Email"
 edition = "2021"
 

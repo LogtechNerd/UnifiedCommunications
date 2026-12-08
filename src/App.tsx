@@ -202,6 +202,25 @@ export function App() {
     };
   }, []);
 
+  // Prevent accidental file drops on the shell chrome (sidebar/top bar) from navigating to file://
+  useEffect(() => {
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = 'none';
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
   const handleSelectService = useCallback(
     async (serviceId: string, urlOverride?: string) => {
       setWebviewError(null);
