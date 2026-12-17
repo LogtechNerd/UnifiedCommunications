@@ -4,7 +4,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl, WindowEvent};
 use url::Url;
@@ -12,6 +13,9 @@ use url::Url;
 const RAIL_WIDTH: f64 = 68.0;
 const TOPBAR_HEIGHT: f64 = 42.0;
 const MAX_LOG_ENTRIES: usize = 200;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DEFAULT_MACOS_SAFARI_VERSION: &str = "27.3";
+const MIN_SUPPORTED_SAFARI_MAJOR: u32 = 26;
 
 /// Strict allowlist of official messaging & webmail hosts that Relay is permitted to load.
 const ALLOWED_SERVICE_HOSTS: &[&str] = &[
@@ -276,6 +280,100 @@ fn needs_telegram_link_bridge(url: &Url) -> bool {
 
 fn webview_label(service_id: &str) -> String {
     format!("service-{service_id}")
+}
+
+/// Validate and normalize a Safari `CFBundleShortVersionString` (e.g. "27.3" or "26.5.2").
+/// Rejects malformed strings or obsolete major versions (< 26) that Gmail / Google Workspace
+/// flag as unsupported.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn normalize_safari_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 24 {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    let major: u32 = parts[0].parse().ok()?;
+    if major < MIN_SUPPORTED_SAFARI_MAJOR {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn build_macos_safari_user_agent(version: &str) -> String {
+    format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{version} Safari/605.1.15"
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn detect_installed_safari_version() -> Option<String> {
+    const PLIST_PATHS: &[&str] = &[
+        "/Applications/Safari.app/Contents/Info.plist",
+        "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist",
+    ];
+    for plist_path in PLIST_PATHS {
+        if let Ok(output) = std::process::Command::new("/usr/libexec/PlistBuddy")
+            .args(["-c", "Print :CFBundleShortVersionString", plist_path])
+            .output()
+        {
+            if output.status.success() {
+                if let Ok(raw) = String::from_utf8(output.stdout) {
+                    if let Some(valid) = normalize_safari_version(&raw) {
+                        return Some(valid);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_user_agent() -> &'static str {
+    static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UA.get_or_init(|| {
+        let version = detect_installed_safari_version()
+            .unwrap_or_else(|| DEFAULT_MACOS_SAFARI_VERSION.to_string());
+        build_macos_safari_user_agent(&version)
+    })
+}
+
+/// Derive a stable, deterministic RFC 4122 UUID (16 bytes) for a service ID so macOS
+/// `WKWebView` (macOS 14+) gives every messaging platform and email account its own isolated,
+/// persistent `WKWebsiteDataStore` via `WebviewBuilder::profile_identifier`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn service_profile_uuid(service_id: &str) -> [u8; 16] {
+    const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+
+    fn fnv1a_64(seed: &[u8], input: &[u8]) -> u64 {
+        let mut hash = FNV_OFFSET_BASIS;
+        for &b in seed.iter().chain(input.iter()) {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        hash
+    }
+
+    let hi = fnv1a_64(b"com.personal.relay:profile:v1:hi:", service_id.as_bytes());
+    let lo = fnv1a_64(b"com.personal.relay:profile:v1:lo:", service_id.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&hi.to_be_bytes());
+    bytes[8..].copy_from_slice(&lo.to_be_bytes());
+    // Set RFC 4122 version 5 (name-based) and variant 10xx bits
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    bytes
 }
 
 /// Strip Windows verbatim prefix (`\\?\`) for clean paths.
@@ -567,6 +665,10 @@ fn ensure_service_webview(
 
     let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
         .data_directory(data_dir)
+        // Prevent macOS WKWebView (macOS 14+) from throttling or suspending hidden child
+        // webviews when switching tabs, keeping WhatsApp Web live for Signal E2EE retry
+        // receipts, WebSockets, IndexedDB writes, and unread badge updates.
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
         // Disable Tauri's internal drag-drop interception so native OS file drag-and-drop
         // (from Desktop / File Explorer / Finder) reaches HTML5 drop zones in WhatsApp,
         // Telegram, Teams, LinkedIn, Gmail, and Outlook across Windows, macOS, and Linux.
@@ -625,9 +727,9 @@ fn ensure_service_webview(
 
     #[cfg(target_os = "macos")]
     {
-        builder = builder.user_agent(
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
-        );
+        builder = builder
+            .profile_identifier(service_profile_uuid(service_id))
+            .user_agent(resolve_macos_user_agent());
     }
 
     window.add_child(builder, pos, size).map_err(|e| {
@@ -781,6 +883,92 @@ async fn hibernate_service(
     Ok(loaded)
 }
 
+async fn pause_briefly(ms: u64) {
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(Duration::from_millis(ms));
+    })
+    .await;
+}
+
+async fn cleanup_service_profile(app: &AppHandle, service_id: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(e) = app.remove_profile(service_profile_uuid(service_id)).await {
+            write_log(
+                app,
+                "WARN",
+                &format!("Could not remove macOS data store for {service_id}: {e}"),
+            );
+        }
+    }
+
+    if let Ok(data_dir) = app
+        .path()
+        .app_data_dir()
+        .map(clean_path)
+        .map(|d| d.join("profiles").join(service_id))
+    {
+        if data_dir.exists() {
+            if let Err(e) = fs::remove_dir_all(&data_dir) {
+                write_log(
+                    app,
+                    "WARN",
+                    &format!("Could not immediately remove profile dir for {service_id}: {e}"),
+                );
+            }
+        }
+    }
+}
+
+#[tauri::command]
+async fn reset_service_data(
+    app: AppHandle,
+    webview: Webview,
+    service_id: String,
+) -> Result<Vec<String>, String> {
+    require_main_webview(&webview)?;
+    if !is_valid_service_id(&service_id) {
+        return Err(format!("Invalid service id: {service_id}"));
+    }
+
+    write_log(&app, "INFO", &format!("reset_service_data -> {service_id}"));
+    let mut was_open = false;
+    if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
+        was_open = true;
+        if let Err(e) = wv.clear_all_browsing_data() {
+            write_log(
+                &app,
+                "WARN",
+                &format!("clear_all_browsing_data failed for {service_id}: {e}"),
+            );
+        }
+        pause_briefly(150).await;
+        let _ = wv.close();
+    }
+
+    let state = app.state::<ShellState>();
+    if let Ok(mut loaded) = state.loaded_services.lock() {
+        loaded.remove(&service_id);
+    };
+    if let Ok(mut active) = state.active_service.lock() {
+        if active.as_deref() == Some(service_id.as_str()) {
+            *active = None;
+        }
+    };
+
+    if was_open {
+        pause_briefly(200).await;
+    }
+    cleanup_service_profile(&app, &service_id).await;
+
+    let loaded = state
+        .loaded_services
+        .lock()
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default();
+    Ok(loaded)
+}
+
 #[tauri::command]
 async fn remove_service(
     app: AppHandle,
@@ -793,7 +981,9 @@ async fn remove_service(
     }
 
     write_log(&app, "INFO", &format!("remove_service -> {service_id}"));
+    let mut was_open = false;
     if let Some(wv) = app.get_webview(&webview_label(&service_id)) {
+        was_open = true;
         let _ = wv.close();
     }
 
@@ -812,22 +1002,10 @@ async fn remove_service(
 
     // Best-effort cleanup of isolated profile data for user-added accounts
     if builtin_service_url(&service_id).is_none() {
-        if let Ok(data_dir) = app
-            .path()
-            .app_data_dir()
-            .map(clean_path)
-            .map(|d| d.join("profiles").join(&service_id))
-        {
-            if data_dir.exists() {
-                if let Err(e) = fs::remove_dir_all(&data_dir) {
-                    write_log(
-                        &app,
-                        "WARN",
-                        &format!("Could not immediately remove profile for {service_id}: {e}"),
-                    );
-                }
-            }
+        if was_open {
+            pause_briefly(200).await;
         }
+        cleanup_service_profile(&app, &service_id).await;
     }
 
     let loaded = state
@@ -905,7 +1083,13 @@ pub fn run() {
                     *lp = Some(log_file);
                 };
             }
-            write_log(app.handle(), "INFO", "Relay v0.5.4 started");
+            write_log(app.handle(), "INFO", "Relay v0.5.5 started");
+            #[cfg(target_os = "macos")]
+            write_log(
+                app.handle(),
+                "INFO",
+                &format!("macOS Safari User-Agent: {}", resolve_macos_user_agent()),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -915,6 +1099,7 @@ pub fn run() {
             navigate_service,
             reset_service_home,
             hibernate_service,
+            reset_service_data,
             remove_service,
             get_logs,
             clear_logs,
@@ -930,8 +1115,24 @@ pub fn run() {
                         });
                     }
                     WindowEvent::CloseRequested { .. } => {
-                        write_log(window.app_handle(), "INFO", "Main window close requested — exiting cleanly");
-                        window.app_handle().exit(0);
+                        let handle = window.app_handle().clone();
+                        write_log(
+                            &handle,
+                            "INFO",
+                            "Main window close requested — closing child webviews and exiting cleanly",
+                        );
+                        let loaded: Vec<String> = handle
+                            .state::<ShellState>()
+                            .loaded_services
+                            .lock()
+                            .map(|s| s.iter().cloned().collect())
+                            .unwrap_or_default();
+                        for service_id in loaded {
+                            if let Some(wv) = handle.get_webview(&webview_label(&service_id)) {
+                                let _ = wv.close();
+                            }
+                        }
+                        handle.exit(0);
                     }
                     _ => {}
                 }
@@ -1037,5 +1238,45 @@ mod tests {
         assert!(!is_blocked_service_navigation(&Url::parse("https://mail.google.com/mail/u/0/").unwrap()));
         assert!(!is_blocked_service_navigation(&Url::parse("blob:https://web.telegram.org/1234").unwrap()));
         assert!(!is_blocked_service_navigation(&Url::parse("about:blank").unwrap()));
+    }
+
+    #[test]
+    fn normalizes_supported_macos_safari_versions() {
+        assert_eq!(normalize_safari_version("27.3\n"), Some("27.3".to_string()));
+        assert_eq!(normalize_safari_version(" 26.5.2 "), Some("26.5.2".to_string()));
+        assert_eq!(normalize_safari_version("28"), Some("28".to_string()));
+
+        // Reject obsolete Safari versions (< 26) and malformed values
+        assert_eq!(normalize_safari_version("18.3"), None);
+        assert_eq!(normalize_safari_version("17.6"), None);
+        assert_eq!(normalize_safari_version(""), None);
+        assert_eq!(normalize_safari_version("27.3-beta"), None);
+        assert_eq!(normalize_safari_version("27.3.1.0"), None);
+        assert_eq!(normalize_safari_version("27..3"), None);
+    }
+
+    #[test]
+    fn formats_macos_safari_user_agent() {
+        let ua = build_macos_safari_user_agent(DEFAULT_MACOS_SAFARI_VERSION);
+        assert!(ua.contains("Version/27.3 Safari/605.1.15"));
+        assert!(ua.starts_with("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"));
+    }
+
+    #[test]
+    fn derives_stable_distinct_rfc4122_profile_uuids() {
+        let wa1 = service_profile_uuid("whatsapp");
+        let wa2 = service_profile_uuid("whatsapp");
+        let gmail_personal = service_profile_uuid("email-gmail-abc");
+        let gmail_work = service_profile_uuid("email-google-workspace-mx30r0es");
+
+        assert_eq!(wa1, wa2);
+        assert_ne!(wa1, gmail_personal);
+        assert_ne!(gmail_personal, gmail_work);
+
+        // RFC 4122 version 5 (0x50) and variant 10xx (0x80)
+        for uuid in [wa1, gmail_personal, gmail_work] {
+            assert_eq!(uuid[6] & 0xf0, 0x50);
+            assert_eq!(uuid[8] & 0xc0, 0x80);
+        }
     }
 }

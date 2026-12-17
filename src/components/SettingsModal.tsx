@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, FileText, Mail, Pencil, Plus, Power, RefreshCw, RotateCw, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { Check, Copy, Eraser, FileText, Mail, Pencil, Plus, Power, RefreshCw, RotateCw, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import type { EmailAccount, EnabledPlatforms, Platform } from '../types';
 import { clearLogs, getLogs, type LogsPayload } from '../bridge';
 import { ALL_PLATFORMS, EMAIL_PROVIDER_META, PLATFORM_META, PlatformIcon } from './PlatformIcon';
@@ -15,6 +15,7 @@ interface Props {
   onOpenAddEmail: () => void;
   onReloadService: (serviceId: string) => void;
   onHibernateService: (serviceId: string) => void;
+  onResetServiceData: (serviceId: string) => void;
   onClose: () => void;
 }
 
@@ -29,10 +30,12 @@ export function SettingsModal({
   onOpenAddEmail,
   onReloadService,
   onHibernateService,
+  onResetServiceData,
   onClose,
 }: Props) {
   const [logs, setLogs] = useState<LogsPayload | null>(null);
   const [copied, setCopied] = useState(false);
+  const [confirmingResetId, setConfirmingResetId] = useState<string | null>(null);
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editShortLabel, setEditShortLabel] = useState('');
@@ -58,6 +61,8 @@ export function SettingsModal({
       if (e.key === 'Escape') {
         if (editingAccountId !== null) {
           setEditingAccountId(null);
+        } else if (confirmingResetId !== null) {
+          setConfirmingResetId(null);
         } else {
           onClose();
         }
@@ -65,7 +70,7 @@ export function SettingsModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, editingAccountId]);
+  }, [onClose, editingAccountId, confirmingResetId]);
 
   useEffect(() => {
     if (!editingAccountId) return;
@@ -261,42 +266,83 @@ export function SettingsModal({
                       </div>
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {running && (
+                        {confirmingResetId === account.id ? (
                           <>
                             <button
-                              className="icon-btn"
-                              onClick={() => onReloadService(account.id)}
-                              title={`Reload ${account.name}`}
+                              type="button"
+                              className="icon-btn icon-btn-danger"
+                              style={{ width: 'auto', padding: '0 8px', fontSize: 11, fontWeight: 600 }}
+                              onClick={() => {
+                                setConfirmingResetId(null);
+                                onResetServiceData(account.id);
+                              }}
+                              title={`Clear cookies, cache, and local data for ${account.name}`}
                             >
-                              <RotateCw size={14} />
+                              Reset?
                             </button>
                             <button
+                              type="button"
                               className="icon-btn"
-                              onClick={() => onHibernateService(account.id)}
-                              title={`Sleep ${account.name} to free memory`}
+                              onClick={() => setConfirmingResetId(null)}
+                              title="Cancel reset"
+                              aria-label="Cancel reset"
                             >
-                              <Power size={14} />
+                              <X size={14} />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {running && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  onClick={() => onReloadService(account.id)}
+                                  title={`Reload ${account.name}`}
+                                >
+                                  <RotateCw size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-btn"
+                                  onClick={() => onHibernateService(account.id)}
+                                  title={`Sleep ${account.name} to free memory`}
+                                >
+                                  <Power size={14} />
+                                </button>
+                              </>
+                            )}
+
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => setConfirmingResetId(account.id)}
+                              title={`Reset session & clear cache for ${account.name}`}
+                              aria-label={`Reset session for ${account.name}`}
+                            >
+                              <Eraser size={14} />
+                            </button>
+
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              onClick={() => startEditingAccount(account, 'tag')}
+                              title={`Edit name & tag for ${account.name}`}
+                              aria-label={`Edit ${account.name}`}
+                            >
+                              <Pencil size={14} />
+                            </button>
+
+                            <button
+                              type="button"
+                              className="icon-btn icon-btn-danger"
+                              onClick={() => onRemoveEmailAccount(account.id)}
+                              title={`Remove ${account.name}`}
+                            >
+                              <Trash2 size={14} />
                             </button>
                           </>
                         )}
-
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          onClick={() => startEditingAccount(account, 'tag')}
-                          title={`Edit name & tag for ${account.name}`}
-                          aria-label={`Edit ${account.name}`}
-                        >
-                          <Pencil size={14} />
-                        </button>
-
-                        <button
-                          className="icon-btn icon-btn-danger"
-                          onClick={() => onRemoveEmailAccount(account.id)}
-                          title={`Remove ${account.name}`}
-                        >
-                          <Trash2 size={14} />
-                        </button>
 
                         <button
                           type="button"
@@ -343,21 +389,61 @@ export function SettingsModal({
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {running && (
+                      {confirmingResetId === platform ? (
                         <>
                           <button
-                            className="icon-btn"
-                            onClick={() => onReloadService(platform)}
-                            title={`Reload ${meta.shortName}`}
+                            type="button"
+                            className="icon-btn icon-btn-danger"
+                            style={{ width: 'auto', padding: '0 8px', fontSize: 11, fontWeight: 600 }}
+                            onClick={() => {
+                              setConfirmingResetId(null);
+                              onResetServiceData(platform);
+                            }}
+                            title={`Clear cookies, cache, and local data for ${meta.name}`}
                           >
-                            <RotateCw size={14} />
+                            Reset?
                           </button>
                           <button
+                            type="button"
                             className="icon-btn"
-                            onClick={() => onHibernateService(platform)}
-                            title={`Sleep ${meta.shortName} to free memory`}
+                            onClick={() => setConfirmingResetId(null)}
+                            title="Cancel reset"
+                            aria-label="Cancel reset"
                           >
-                            <Power size={14} />
+                            <X size={14} />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {running && (
+                            <>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() => onReloadService(platform)}
+                                title={`Reload ${meta.shortName}`}
+                              >
+                                <RotateCw size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() => onHibernateService(platform)}
+                                title={`Sleep ${meta.shortName} to free memory`}
+                              >
+                                <Power size={14} />
+                              </button>
+                            </>
+                          )}
+
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            onClick={() => setConfirmingResetId(platform)}
+                            title={`Reset session & clear cache for ${meta.shortName}`}
+                            aria-label={`Reset session for ${meta.name}`}
+                          >
+                            <Eraser size={14} />
                           </button>
                         </>
                       )}

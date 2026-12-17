@@ -41,6 +41,11 @@ export async function hibernateService(serviceId: string): Promise<string[]> {
   return invoke<string[]>('hibernate_service', { serviceId });
 }
 
+export async function resetServiceData(serviceId: string): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<string[]>('reset_service_data', { serviceId });
+}
+
 export async function removeService(serviceId: string): Promise<string[]> {
   if (!isTauriRuntime()) return [];
   return invoke<string[]>('remove_service', { serviceId });

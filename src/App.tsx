@@ -9,6 +9,7 @@ import {
   navigateService,
   reloadService,
   removeService,
+  resetServiceData,
   resetServiceHome,
   setOverlayOpen,
   switchService,
@@ -389,6 +390,23 @@ export function App() {
     }
   };
 
+  const handleResetServiceData = async (serviceId: string) => {
+    const loaded = await resetServiceData(serviceId);
+    setLoadedServices(loaded);
+    setUnreadByService((prev) => ({ ...prev, [serviceId]: 0 }));
+    setTitlesByService((prev) => {
+      const copy = { ...prev };
+      delete copy[serviceId];
+      return copy;
+    });
+    if (activeServiceId === serviceId) {
+      const target = allServices.find((s) => s.id === serviceId);
+      if (target) {
+        void handleSelectService(target.id, target.url);
+      }
+    }
+  };
+
   return (
     <div className="app-shell">
       <SidebarRail
@@ -489,6 +507,7 @@ export function App() {
           onOpenAddEmail={() => setShowAddEmail(true)}
           onReloadService={(id) => void reloadService(id)}
           onHibernateService={(id) => void handleHibernate(id)}
+          onResetServiceData={(id) => void handleResetServiceData(id)}
           onClose={() => setShowSettings(false)}
         />
       )}
