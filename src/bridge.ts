@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { UnreadEventPayload } from './types';
+import type { ServiceStatusPayload, UnreadEventPayload } from './types';
 
 export interface LogsPayload {
   log_path: string;
@@ -9,6 +9,16 @@ export interface LogsPayload {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__);
+}
+
+export async function showHub(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke('show_hub');
+}
+
+export async function preloadService(serviceId: string, url?: string): Promise<string[]> {
+  if (!isTauriRuntime()) return [serviceId];
+  return invoke<string[]>('preload_service', { serviceId, url: url ?? null });
 }
 
 export async function switchService(serviceId: string, url?: string): Promise<string[]> {
@@ -77,6 +87,15 @@ export async function listenServiceUnread(
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<UnreadEventPayload>('service:unread', (event) => {
+    handler(event.payload);
+  });
+}
+
+export async function listenServiceStatus(
+  handler: (payload: ServiceStatusPayload) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<ServiceStatusPayload>('service:status', (event) => {
     handler(event.payload);
   });
 }

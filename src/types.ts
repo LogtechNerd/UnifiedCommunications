@@ -31,8 +31,17 @@ export interface ServiceDescriptor {
   enabled: boolean;
 }
 
+export type ServiceLoadStatus = 'idle' | 'loading' | 'ready' | 'auth_required';
+
 export interface UnreadEventPayload {
   service: string;
   count: number;
+  hasIndicator: boolean;
   title: string;
+}
+
+export interface ServiceStatusPayload {
+  service: string;
+  status: 'loading' | 'ready' | 'auth_required';
+  host: string;
 }

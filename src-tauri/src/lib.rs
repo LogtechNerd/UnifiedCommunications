@@ -33,15 +33,26 @@ struct ShellState {
     overlay_open: Mutex<bool>,
     loaded_services: Mutex<HashSet<String>>,
     service_urls: Mutex<HashMap<String, String>>,
+    webview_create_lock: Mutex<()>,
     logs: Mutex<VecDeque<String>>,
     log_path: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct UnreadEvent {
     service: String,
     count: u32,
+    has_indicator: bool,
     title: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServiceStatusEvent {
+    service: String,
+    status: String,
+    host: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -163,6 +174,36 @@ fn is_auth_popup_url(url: &Url) -> bool {
             || path.starts_with("/ServiceLogin")
             || path.starts_with("/AccountChooser")
             || path.starts_with("/InteractiveLogin");
+    }
+    false
+}
+
+/// Detect when a service webview has landed on a login, SSO, or checkpoint page
+/// so the Chat Hub can prompt the user to sign in instead of reporting 0 unread.
+fn is_auth_required_url(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if matches!(
+        host,
+        "login.microsoftonline.com"
+            | "login.live.com"
+            | "login.microsoft.com"
+            | "sts.windows.net"
+            | "accounts.google.com"
+    ) {
+        return true;
+    }
+    if matches!(host, "www.linkedin.com" | "linkedin.com") {
+        let path = url.path();
+        return path.starts_with("/login")
+            || path.starts_with("/uas/login")
+            || path.starts_with("/checkpoint")
+            || path.starts_with("/authwall")
+            || path.starts_with("/signup");
     }
     false
 }
@@ -463,8 +504,9 @@ fn parse_unread_from_title(title: &str) -> u32 {
         }
     }
 
-    // 2. Folder count before separator: " (N) - " or " (N) – " (Gmail / Workspace / Outlook)
-    for sep in [") - ", ") – ", ") — "] {
+    // 2. Folder/section count before separator: " (N) - ", " (N) – ", " (N) — ", or " (N) | "
+    //    (Gmail / Workspace / Outlook / Microsoft Teams)
+    for sep in [") - ", ") – ", ") — ", ") | "] {
         if let Some(sep_idx) = trimmed.find(sep) {
             if let Some(open_idx) = trimmed[..sep_idx].rfind('(') {
                 if let Some(n) = parse_unread_token(&trimmed[open_idx + 1..sep_idx]) {
@@ -475,6 +517,16 @@ fn parse_unread_from_title(title: &str) -> u32 {
     }
 
     0
+}
+
+/// Detect non-numeric unread activity indicators in web app document titles
+/// (for example "(*) Microsoft Teams", "(•) Chat | Microsoft Teams", or "• Microsoft Teams").
+fn has_non_numeric_unread_indicator(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed.starts_with("(*)")
+        || trimmed.starts_with("(•)")
+        || trimmed.starts_with("• ")
+        || trimmed.starts_with("* ")
 }
 
 fn compute_content_bounds(app: &AppHandle) -> Result<(LogicalPosition<f64>, LogicalSize<f64>), String> {
@@ -610,10 +662,17 @@ fn ensure_service_webview(
     app: &AppHandle,
     service_id: &str,
     url_override: Option<&str>,
+    start_hidden: bool,
 ) -> Result<(), String> {
     if !is_valid_service_id(service_id) {
         return Err(format!("Invalid service id: {service_id}"));
     }
+
+    let state = app.state::<ShellState>();
+    let _create_guard = state
+        .webview_create_lock
+        .lock()
+        .map_err(|_| "Webview lock poisoned".to_string())?;
 
     let label = webview_label(service_id);
     if app.get_webview(&label).is_some() {
@@ -646,7 +705,7 @@ fn ensure_service_webview(
         app,
         "INFO",
         &format!(
-            "Creating child webview '{label}' -> {raw_url_display} at ({:.0},{:.0}) {:.0}x{:.0}",
+            "Creating child webview '{label}' -> {raw_url_display} at ({:.0},{:.0}) {:.0}x{:.0} (hidden={start_hidden})",
             pos.x,
             pos.y,
             size.width,
@@ -698,17 +757,49 @@ fn ensure_service_webview(
             true
         })
         .on_page_load(move |_webview, payload| {
-            if matches!(payload.event(), PageLoadEvent::Finished) {
-                let host = payload.url().host_str().unwrap_or(payload.url().scheme());
-                write_log(
-                    &load_app_handle,
-                    "INFO",
-                    &format!("Page loaded for '{load_svc_name}' ({host})"),
-                );
+            let host = payload
+                .url()
+                .host_str()
+                .unwrap_or(payload.url().scheme())
+                .to_string();
+            match payload.event() {
+                PageLoadEvent::Started => {
+                    let _ = load_app_handle.emit_to(
+                        "main",
+                        "service:status",
+                        ServiceStatusEvent {
+                            service: load_svc_name.clone(),
+                            status: "loading".to_string(),
+                            host,
+                        },
+                    );
+                }
+                PageLoadEvent::Finished => {
+                    let status = if is_auth_required_url(payload.url()) {
+                        "auth_required"
+                    } else {
+                        "ready"
+                    };
+                    write_log(
+                        &load_app_handle,
+                        "INFO",
+                        &format!("Page loaded for '{load_svc_name}' ({host}) [{status}]"),
+                    );
+                    let _ = load_app_handle.emit_to(
+                        "main",
+                        "service:status",
+                        ServiceStatusEvent {
+                            service: load_svc_name.clone(),
+                            status: status.to_string(),
+                            host,
+                        },
+                    );
+                }
             }
         })
         .on_document_title_changed(move |_webview, title| {
             let count = parse_unread_from_title(&title);
+            let has_indicator = has_non_numeric_unread_indicator(&title);
             // Deliver title/unread updates strictly to the trusted "main" shell webview
             let _ = app_handle.emit_to(
                 "main",
@@ -716,10 +807,15 @@ fn ensure_service_webview(
                 UnreadEvent {
                     service: svc_name.clone(),
                     count,
+                    has_indicator,
                     title,
                 },
             );
         });
+
+    if start_hidden {
+        builder = builder.focused(false);
+    }
 
     if use_telegram_link_bridge {
         builder = builder.initialization_script(TELEGRAM_EXTERNAL_LINK_INIT_SCRIPT);
@@ -732,15 +828,22 @@ fn ensure_service_webview(
             .user_agent(resolve_macos_user_agent());
     }
 
-    window.add_child(builder, pos, size).map_err(|e| {
+    let wv = window.add_child(builder, pos, size).map_err(|e| {
         let err = format!("Failed to attach {service_id} webview: {e}");
         write_log(app, "ERROR", &err);
         err
     })?;
 
+    let overlay_open = state.overlay_open.lock().map(|g| *g).unwrap_or(false);
+    let active = state.active_service.lock().map(|g| g.clone()).unwrap_or(None);
+    if overlay_open || active.as_deref() != Some(service_id) {
+        if let Err(e) = wv.hide() {
+            write_log(app, "WARN", &format!("initial hide failed for {service_id}: {e}"));
+        }
+    }
+
     write_log(app, "INFO", &format!("Child webview '{label}' attached successfully"));
 
-    let state = app.state::<ShellState>();
     if let Ok(mut loaded) = state.loaded_services.lock() {
         loaded.insert(service_id.to_string());
     };
@@ -751,6 +854,38 @@ fn ensure_service_webview(
 // IMPORTANT: All webview commands MUST be `async` on Windows!
 // Calling WebView2's `add_child` / `show` / `hide` synchronously inside a non-async command
 // deadlocks the Windows STA main UI thread.
+
+#[tauri::command]
+async fn show_hub(app: AppHandle, webview: Webview) -> Result<(), String> {
+    require_main_webview(&webview)?;
+    write_log(&app, "INFO", "show_hub");
+    let state = app.state::<ShellState>();
+    if let Ok(mut active) = state.active_service.lock() {
+        *active = None;
+    };
+    sync_visibility(&app);
+    let _ = webview.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+async fn preload_service(
+    app: AppHandle,
+    webview: Webview,
+    service_id: String,
+    url: Option<String>,
+) -> Result<Vec<String>, String> {
+    require_main_webview(&webview)?;
+    write_log(&app, "INFO", &format!("preload_service -> {service_id}"));
+    ensure_service_webview(&app, &service_id, url.as_deref(), true)?;
+    let state = app.state::<ShellState>();
+    let loaded = state
+        .loaded_services
+        .lock()
+        .map(|s| s.iter().cloned().collect())
+        .unwrap_or_default();
+    Ok(loaded)
+}
 
 #[tauri::command]
 async fn switch_service(
@@ -769,7 +904,7 @@ async fn switch_service(
         *active = Some(service_id.clone());
     };
 
-    ensure_service_webview(&app, &service_id, url.as_deref())?;
+    ensure_service_webview(&app, &service_id, url.as_deref(), false)?;
     sync_visibility(&app);
 
     let loaded = state
@@ -870,11 +1005,17 @@ async fn hibernate_service(
     if let Ok(mut loaded) = state.loaded_services.lock() {
         loaded.remove(&service_id);
     };
+    let mut was_active = false;
     if let Ok(mut active) = state.active_service.lock() {
         if active.as_deref() == Some(service_id.as_str()) {
             *active = None;
+            was_active = true;
         }
     };
+    if was_active {
+        sync_visibility(&app);
+        let _ = webview.set_focus();
+    }
     let loaded = state
         .loaded_services
         .lock()
@@ -1070,6 +1211,7 @@ pub fn run() {
             overlay_open: Mutex::new(false),
             loaded_services: Mutex::new(HashSet::new()),
             service_urls: Mutex::new(HashMap::new()),
+            webview_create_lock: Mutex::new(()),
             logs: Mutex::new(VecDeque::new()),
             log_path: Mutex::new(None),
         })
@@ -1083,7 +1225,7 @@ pub fn run() {
                     *lp = Some(log_file);
                 };
             }
-            write_log(app.handle(), "INFO", "Relay v0.5.5 started");
+            write_log(app.handle(), "INFO", "Relay v0.6.0 started");
             #[cfg(target_os = "macos")]
             write_log(
                 app.handle(),
@@ -1093,6 +1235,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            show_hub,
+            preload_service,
             switch_service,
             set_overlay_open,
             reload_service,
@@ -1162,6 +1306,58 @@ mod tests {
         assert_eq!(parse_unread_from_title("Boîte de réception (9) - user@gmail.com - Gmail"), 9);
         assert_eq!(parse_unread_from_title("Mail - Jane Doe - Outlook"), 0);
         assert_eq!(parse_unread_from_title("WhatsApp"), 0);
+    }
+
+    #[test]
+    fn parses_teams_and_linkedin_pipe_counts() {
+        assert_eq!(parse_unread_from_title("Chat (4) | Microsoft Teams"), 4);
+        assert_eq!(parse_unread_from_title("Activity (2) | Microsoft Teams"), 2);
+        assert_eq!(parse_unread_from_title("(3) Chat | Microsoft Teams"), 3);
+        assert_eq!(parse_unread_from_title("(2) Messaging | LinkedIn"), 2);
+        assert_eq!(parse_unread_from_title("Chat | Microsoft Teams"), 0);
+    }
+
+    #[test]
+    fn detects_non_numeric_unread_indicators() {
+        assert!(has_non_numeric_unread_indicator("(*) Microsoft Teams"));
+        assert!(has_non_numeric_unread_indicator("(•) Chat | Microsoft Teams"));
+        assert!(has_non_numeric_unread_indicator("• Microsoft Teams"));
+        assert!(has_non_numeric_unread_indicator("* Chat | Microsoft Teams"));
+
+        assert!(!has_non_numeric_unread_indicator("WhatsApp"));
+        assert!(!has_non_numeric_unread_indicator("(3) WhatsApp"));
+        assert!(!has_non_numeric_unread_indicator("Chat | Microsoft Teams"));
+    }
+
+    #[test]
+    fn detects_auth_required_redirect_urls() {
+        assert!(is_auth_required_url(
+            &Url::parse("https://login.microsoftonline.com/common/oauth2/authorize").unwrap()
+        ));
+        assert!(is_auth_required_url(
+            &Url::parse("https://login.live.com/login.srf").unwrap()
+        ));
+        assert!(is_auth_required_url(
+            &Url::parse("https://accounts.google.com/v3/signin/identifier").unwrap()
+        ));
+        assert!(is_auth_required_url(
+            &Url::parse("https://www.linkedin.com/login").unwrap()
+        ));
+        assert!(is_auth_required_url(
+            &Url::parse("https://www.linkedin.com/uas/login").unwrap()
+        ));
+        assert!(is_auth_required_url(
+            &Url::parse("https://www.linkedin.com/checkpoint/challenge/AgH").unwrap()
+        ));
+        assert!(is_auth_required_url(
+            &Url::parse("https://www.linkedin.com/authwall").unwrap()
+        ));
+
+        assert!(!is_auth_required_url(&Url::parse("https://web.whatsapp.com/").unwrap()));
+        assert!(!is_auth_required_url(&Url::parse("https://web.telegram.org/a/").unwrap()));
+        assert!(!is_auth_required_url(&Url::parse("https://teams.microsoft.com/v2/").unwrap()));
+        assert!(!is_auth_required_url(&Url::parse("https://www.linkedin.com/messaging/").unwrap()));
+        assert!(!is_auth_required_url(&Url::parse("http://login.microsoftonline.com/").unwrap()));
     }
 
     #[test]

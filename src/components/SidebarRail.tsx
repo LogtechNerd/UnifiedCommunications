@@ -1,4 +1,4 @@
-import { Moon, Plus, Search, Settings, Sun } from 'lucide-react';
+import { LayoutGrid, Moon, Plus, Search, Settings, Sun } from 'lucide-react';
 import type { ServiceDescriptor } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 
@@ -7,7 +7,11 @@ interface Props {
   visibleServices: ServiceDescriptor[];
   loadedServices: string[];
   unreadByService: Record<string, number>;
+  unreadIndicatorByService: Record<string, boolean>;
+  totalChatUnread: number;
+  hasChatIndicator: boolean;
   theme: 'light' | 'dark';
+  onSelectHub: () => void;
   onSelectService: (serviceId: string) => void;
   onOpenAddEmail: () => void;
   onToggleTheme: () => void;
@@ -20,7 +24,11 @@ export function SidebarRail({
   visibleServices,
   loadedServices,
   unreadByService,
+  unreadIndicatorByService,
+  totalChatUnread,
+  hasChatIndicator,
   theme,
+  onSelectHub,
   onSelectService,
   onOpenAddEmail,
   onToggleTheme,
@@ -29,11 +37,13 @@ export function SidebarRail({
 }: Props) {
   const messagingServices = visibleServices.filter((s) => s.kind === 'messaging');
   const emailServices = visibleServices.filter((s) => s.kind === 'email');
+  const isHubActive = activeServiceId === null;
 
   const renderServiceButton = (service: ServiceDescriptor, shortcutIdx: number) => {
     const isActive = activeServiceId === service.id;
     const isLoaded = loadedServices.includes(service.id);
     const unread = unreadByService[service.id] || 0;
+    const hasIndicator = unreadIndicatorByService[service.id] === true;
     const shortcutHint = shortcutIdx < 9 ? ` (Ctrl+${shortcutIdx + 1})` : '';
 
     return (
@@ -56,16 +66,48 @@ export function SidebarRail({
         {unread > 0 && (
           <span className="rail-badge">{unread > 99 ? '99+' : unread}</span>
         )}
-        {isLoaded && unread === 0 && <span className="rail-status-dot" />}
+        {unread === 0 && hasIndicator && <span className="rail-unread-dot" />}
+        {isLoaded && unread === 0 && !hasIndicator && <span className="rail-status-dot" />}
       </button>
     );
   };
 
+  const hubTitle =
+    totalChatUnread > 0
+      ? `Chat Hub (Ctrl+0) · ${totalChatUnread} unread`
+      : hasChatIndicator
+        ? 'Chat Hub (Ctrl+0) · New activity'
+        : 'Chat Hub (Ctrl+0)';
+
   return (
     <nav className="sidebar-rail" aria-label="Communication Platforms & Email Accounts">
-      <div className="brand-mark" title="Relay">
+      <button
+        type="button"
+        className="brand-mark"
+        onClick={onSelectHub}
+        title="Relay — Open Chat Hub"
+        aria-label="Relay — Open Chat Hub"
+      >
         R
-      </div>
+      </button>
+
+      <div className="rail-divider" />
+
+      <button
+        type="button"
+        id="rail-hub"
+        className={`rail-btn ${isHubActive ? 'active' : ''}`}
+        onClick={onSelectHub}
+        title={hubTitle}
+        aria-label={hubTitle}
+      >
+        {isHubActive && <span className="rail-active-pill" />}
+        <LayoutGrid size={19} strokeWidth={1.9} />
+        {totalChatUnread > 0 && (
+          <span className="rail-badge">{totalChatUnread > 99 ? '99+' : totalChatUnread}</span>
+        )}
+        {totalChatUnread === 0 && hasChatIndicator && <span className="rail-unread-dot" />}
+      </button>
 
       <div className="rail-divider" />
 

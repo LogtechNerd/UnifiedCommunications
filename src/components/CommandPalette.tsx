@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { MailPlus, Moon, RotateCw, Search, Settings, Sun } from 'lucide-react';
+import { LayoutGrid, MailPlus, Moon, RotateCw, Search, Settings, Sun } from 'lucide-react';
 import type { ServiceDescriptor } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 
@@ -7,7 +7,10 @@ interface Props {
   visibleServices: ServiceDescriptor[];
   activeService: ServiceDescriptor | null;
   unreadByService: Record<string, number>;
+  totalChatUnread: number;
+  hasChatIndicator: boolean;
   theme: 'light' | 'dark';
+  onSelectHub: () => void;
   onSelectService: (serviceId: string) => void;
   onOpenAddEmail: () => void;
   onReloadActive: () => void;
@@ -16,11 +19,16 @@ interface Props {
   onClose: () => void;
 }
 
+const HUB_KEYWORDS = ['hub', 'home', 'summary', 'unread', 'dashboard', 'chat'];
+
 export function CommandPalette({
   visibleServices,
   activeService,
   unreadByService,
+  totalChatUnread,
+  hasChatIndicator,
   theme,
+  onSelectHub,
   onSelectService,
   onOpenAddEmail,
   onReloadActive,
@@ -41,6 +49,7 @@ export function CommandPalette({
   }, [onClose]);
 
   const q = query.trim().toLowerCase();
+  const matchesHub = !q || HUB_KEYWORDS.some((kw) => kw.includes(q) || q.includes(kw));
   const matchesQuery = (s: ServiceDescriptor) =>
     !q ||
     s.name.toLowerCase().includes(q) ||
@@ -91,7 +100,7 @@ export function CommandPalette({
           <input
             ref={inputRef}
             className="palette-input"
-            placeholder="Switch to WhatsApp, Gmail, Outlook, Teams…"
+            placeholder="Switch to Chat Hub, WhatsApp, Gmail, Outlook, Teams…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -99,16 +108,49 @@ export function CommandPalette({
         </div>
 
         <div className="palette-results">
+          {matchesHub && (
+            <>
+              <div className="section-label">Summary</div>
+              <button
+                className={`palette-item ${!activeService ? 'highlighted' : ''}`}
+                onClick={() => {
+                  onSelectHub();
+                  onClose();
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <LayoutGrid size={18} color="var(--accent)" />
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 13.5 }}>Chat Hub</div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                      Unread summary across messaging apps
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {totalChatUnread > 0 ? (
+                    <span className="unread-pill">{totalChatUnread > 99 ? '99+' : totalChatUnread}</span>
+                  ) : (
+                    hasChatIndicator && <span className="palette-indicator-dot" />
+                  )}
+                  <span className="kbd-hint">Ctrl+0</span>
+                </div>
+              </button>
+            </>
+          )}
+
           {messagingMatches.length > 0 && (
             <>
-              <div className="section-label">Messaging</div>
+              <div className="section-label" style={{ marginTop: matchesHub ? 8 : 0 }}>
+                Messaging
+              </div>
               {messagingMatches.map(renderItem)}
             </>
           )}
 
           {emailMatches.length > 0 && (
             <>
-              <div className="section-label" style={{ marginTop: messagingMatches.length > 0 ? 8 : 0 }}>
+              <div className="section-label" style={{ marginTop: matchesHub || messagingMatches.length > 0 ? 8 : 0 }}>
                 Email Accounts
               </div>
               {emailMatches.map(renderItem)}

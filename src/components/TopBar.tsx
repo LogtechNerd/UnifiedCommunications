@@ -1,10 +1,14 @@
-import { ArrowLeft, ArrowRight, Home, Power, RotateCw, Search } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Home, LayoutGrid, Loader2, Play, Power, RotateCw, Search } from 'lucide-react';
 import type { ServiceDescriptor } from '../types';
 import { PlatformIcon } from './PlatformIcon';
 
 interface Props {
   activeService: ServiceDescriptor | null;
   pageTitle?: string;
+  hubSummary?: string;
+  hasSleepingChats?: boolean;
+  isPreloadingAll?: boolean;
+  onPreloadAllChats?: () => void;
   onBack: () => void;
   onForward: () => void;
   onHome: () => void;
@@ -16,6 +20,10 @@ interface Props {
 export function TopBar({
   activeService,
   pageTitle,
+  hubSummary = 'All caught up',
+  hasSleepingChats = false,
+  isPreloadingAll = false,
+  onPreloadAllChats,
   onBack,
   onForward,
   onHome,
@@ -23,6 +31,7 @@ export function TopBar({
   onHibernate,
   onOpenPalette,
 }: Props) {
+
   return (
     <header className="topbar">
       <div className="topbar-left">
@@ -54,11 +63,27 @@ export function TopBar({
             </div>
           </>
         ) : (
-          <span className="topbar-service-name">Relay</span>
+          <div className="topbar-service">
+            <LayoutGrid size={15} color="var(--accent)" />
+            <span className="topbar-service-name">Chat Hub</span>
+            <span className="topbar-page-title">{hubSummary}</span>
+          </div>
         )}
       </div>
 
       <div className="topbar-right">
+        {!activeService && hasSleepingChats && onPreloadAllChats && (
+          <button
+            className="icon-btn"
+            onClick={onPreloadAllChats}
+            disabled={isPreloadingAll}
+            title="Load sleeping chat apps"
+            aria-label="Load sleeping chat apps"
+          >
+            {isPreloadingAll ? <Loader2 size={14} className="hub-spin" /> : <Play size={14} />}
+          </button>
+        )}
+
         <button className="topbar-switcher-btn" onClick={onOpenPalette} title="Quick Switcher (Ctrl+K)">
           <Search size={13} />
           <span>Switch app…</span>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Eraser, FileText, Mail, Pencil, Plus, Power, RefreshCw, RotateCw, SlidersHorizontal, Trash2, X } from 'lucide-react';
+import { Check, Copy, Eraser, FileText, LayoutGrid, Mail, Pencil, Plus, Power, RefreshCw, RotateCw, SlidersHorizontal, Trash2, X, Zap } from 'lucide-react';
 import type { EmailAccount, EnabledPlatforms, Platform } from '../types';
 import { clearLogs, getLogs, type LogsPayload } from '../bridge';
 import { ALL_PLATFORMS, EMAIL_PROVIDER_META, PLATFORM_META, PlatformIcon } from './PlatformIcon';
@@ -8,6 +8,10 @@ interface Props {
   enabledPlatforms: EnabledPlatforms;
   emailAccounts: EmailAccount[];
   loadedServices: string[];
+  startOnHub: boolean;
+  autoLoadChats: boolean;
+  onToggleStartOnHub: () => void;
+  onToggleAutoLoadChats: () => void;
   onTogglePlatform: (platform: Platform) => void;
   onToggleEmailAccount: (accountId: string) => void;
   onUpdateEmailAccount: (accountId: string, updates: { name: string; shortLabel: string }) => void;
@@ -23,6 +27,10 @@ export function SettingsModal({
   enabledPlatforms,
   emailAccounts,
   loadedServices,
+  startOnHub,
+  autoLoadChats,
+  onToggleStartOnHub,
+  onToggleAutoLoadChats,
   onTogglePlatform,
   onToggleEmailAccount,
   onUpdateEmailAccount,
@@ -133,6 +141,62 @@ export function SettingsModal({
         </div>
 
         <div className="modal-body">
+          {/* Startup & Hub Section */}
+          <div>
+            <div className="settings-section-header">
+              <span className="settings-section-title">Startup &amp; Hub</span>
+            </div>
+            <div className="settings-list">
+              <div className="settings-row">
+                <div className="settings-row-info">
+                  <div className="settings-icon-box">
+                    <LayoutGrid size={18} color="var(--accent)" />
+                  </div>
+                  <div>
+                    <div className="settings-row-title">Open Chat Hub on startup</div>
+                    <div className="settings-row-desc">
+                      Land on the unread chat summary page when Relay launches.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={startOnHub}
+                  className={`toggle-switch ${startOnHub ? 'on' : ''}`}
+                  onClick={onToggleStartOnHub}
+                  title={startOnHub ? 'Launch directly into last active app instead' : 'Open Chat Hub on startup'}
+                >
+                  <span className="toggle-thumb" />
+                </button>
+              </div>
+
+              <div className="settings-row">
+                <div className="settings-row-info">
+                  <div className="settings-icon-box">
+                    <Zap size={18} color="var(--accent)" />
+                  </div>
+                  <div>
+                    <div className="settings-row-title">Auto-load chat apps on startup</div>
+                    <div className="settings-row-desc">
+                      Load enabled messaging tabs in the background for live unread counts. Email tabs stay on demand.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoLoadChats}
+                  className={`toggle-switch ${autoLoadChats ? 'on' : ''}`}
+                  onClick={onToggleAutoLoadChats}
+                  title={autoLoadChats ? 'Disable background chat auto-loading' : 'Auto-load chat apps on startup'}
+                >
+                  <span className="toggle-thumb" />
+                </button>
+              </div>
+            </div>
+          </div>
+
           {/* Email Accounts Section */}
           <div>
             <div className="settings-section-header">

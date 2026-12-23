@@ -1,22 +1,39 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Layers, MailPlus, Settings } from 'lucide-react';
-import type { EmailAccount, EmailProvider, EnabledPlatforms, Platform, ServiceDescriptor } from './types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ExternalLink } from 'lucide-react';
+import type {
+  EmailAccount,
+  EmailProvider,
+  EnabledPlatforms,
+  Platform,
+  ServiceDescriptor,
+  ServiceLoadStatus,
+} from './types';
 import {
   appendClientLog,
   hibernateService,
   isTauriRuntime,
+  listenServiceStatus,
   listenServiceUnread,
   navigateService,
+  preloadService,
   reloadService,
   removeService,
   resetServiceData,
   resetServiceHome,
   setOverlayOpen,
+  showHub,
   switchService,
 } from './bridge';
-import { ALL_EMAIL_PROVIDERS, ALL_PLATFORMS, EMAIL_PROVIDER_META, PLATFORM_META, PlatformIcon } from './components/PlatformIcon';
+import {
+  ALL_EMAIL_PROVIDERS,
+  ALL_PLATFORMS,
+  EMAIL_PROVIDER_META,
+  PLATFORM_META,
+  PlatformIcon,
+} from './components/PlatformIcon';
 import { SidebarRail } from './components/SidebarRail';
 import { TopBar } from './components/TopBar';
+import { HubView } from './components/HubView';
 import { SettingsModal } from './components/SettingsModal';
 import { CommandPalette } from './components/CommandPalette';
 import { AddEmailModal } from './components/AddEmailModal';
@@ -24,6 +41,9 @@ import { AddEmailModal } from './components/AddEmailModal';
 const ENABLED_STORAGE_KEY = 'relay-enabled-platforms-v2';
 const EMAIL_ACCOUNTS_STORAGE_KEY = 'relay-email-accounts-v1';
 const ACTIVE_STORAGE_KEY = 'relay-active-platform-v2';
+const START_ON_HUB_STORAGE_KEY = 'relay-start-on-hub-v1';
+const AUTOLOAD_CHATS_STORAGE_KEY = 'relay-autoload-chats-v1';
+const PRELOAD_STAGGER_MS = 350;
 
 const DEFAULT_ENABLED: EnabledPlatforms = {
   whatsapp: true,
@@ -31,6 +51,16 @@ const DEFAULT_ENABLED: EnabledPlatforms = {
   teams: true,
   linkedin: true,
 };
+
+function loadBooleanPreference(key: string, defaultValue: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return defaultValue;
+    return raw === 'true';
+  } catch {
+    return defaultValue;
+  }
+}
 
 function loadEnabledPlatforms(): EnabledPlatforms {
   try {
@@ -54,20 +84,22 @@ function loadEmailAccounts(): EmailAccount[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is EmailAccount =>
-        item &&
-        typeof item.id === 'string' &&
-        typeof item.name === 'string' &&
-        typeof item.provider === 'string' &&
-        ALL_EMAIL_PROVIDERS.includes(item.provider as EmailProvider)
-    ).map((item) => ({
-      id: item.id,
-      provider: item.provider,
-      name: item.name,
-      shortLabel: typeof item.shortLabel === 'string' ? item.shortLabel : '',
-      enabled: item.enabled !== false,
-    }));
+    return parsed
+      .filter(
+        (item): item is EmailAccount =>
+          item &&
+          typeof item.id === 'string' &&
+          typeof item.name === 'string' &&
+          typeof item.provider === 'string' &&
+          ALL_EMAIL_PROVIDERS.includes(item.provider as EmailProvider)
+      )
+      .map((item) => ({
+        id: item.id,
+        provider: item.provider,
+        name: item.name,
+        shortLabel: typeof item.shortLabel === 'string' ? item.shortLabel : '',
+        enabled: item.enabled !== false,
+      }));
   } catch {
     return [];
   }
@@ -119,10 +151,28 @@ function loadInitialServiceId(services: ServiceDescriptor[]): string | null {
   return services.find((s) => s.enabled)?.id ?? null;
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const copy = { ...record };
+  delete copy[key];
+  return copy;
+}
+
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     return localStorage.getItem('relay-theme') === 'dark' ? 'dark' : 'light';
   });
+
+  const [startOnHub, setStartOnHub] = useState<boolean>(() =>
+    loadBooleanPreference(START_ON_HUB_STORAGE_KEY, true)
+  );
+  const [autoLoadChats, setAutoLoadChats] = useState<boolean>(() =>
+    loadBooleanPreference(AUTOLOAD_CHATS_STORAGE_KEY, true)
+  );
 
   const [enabledPlatforms, setEnabledPlatforms] = useState<EnabledPlatforms>(loadEnabledPlatforms);
   const [emailAccounts, setEmailAccounts] = useState<EmailAccount[]>(loadEmailAccounts);
@@ -137,16 +187,36 @@ export function App() {
     [allServices]
   );
 
-  const [activeServiceId, setActiveServiceId] = useState<string | null>(() =>
-    loadInitialServiceId(buildServices(loadEnabledPlatforms(), loadEmailAccounts()))
+  const visibleChatServices = useMemo(
+    () => visibleServices.filter((s) => s.kind === 'messaging'),
+    [visibleServices]
   );
+
+  const [activeServiceId, setActiveServiceId] = useState<string | null>(() => {
+    if (loadBooleanPreference(START_ON_HUB_STORAGE_KEY, true)) {
+      return null;
+    }
+    return loadInitialServiceId(buildServices(loadEnabledPlatforms(), loadEmailAccounts()));
+  });
   const [loadedServices, setLoadedServices] = useState<string[]>([]);
   const [unreadByService, setUnreadByService] = useState<Record<string, number>>({});
+  const [unreadIndicatorByService, setUnreadIndicatorByService] = useState<Record<string, boolean>>({});
+  const [serviceStatusById, setServiceStatusById] = useState<Record<string, ServiceLoadStatus>>({});
+  const [lastActivityByService, setLastActivityByService] = useState<Record<string, number>>({});
   const [titlesByService, setTitlesByService] = useState<Record<string, string>>({});
+  const [isPreloadingAll, setIsPreloadingAll] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
   const [showAddEmail, setShowAddEmail] = useState(false);
   const [webviewError, setWebviewError] = useState<string | null>(null);
+
+  const unreadRef = useRef<Record<string, number>>({});
+  const indicatorRef = useRef<Record<string, boolean>>({});
+  const loadedServicesRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    loadedServicesRef.current = loadedServices;
+  }, [loadedServices]);
 
   const inTauri = isTauriRuntime();
   const activeService = useMemo(
@@ -154,11 +224,72 @@ export function App() {
     [allServices, activeServiceId]
   );
 
+  const totalChatUnread = useMemo(
+    () => visibleChatServices.reduce((sum, s) => sum + (unreadByService[s.id] || 0), 0),
+    [visibleChatServices, unreadByService]
+  );
+
+  const unreadChatAppCount = useMemo(
+    () => visibleChatServices.filter((s) => (unreadByService[s.id] || 0) > 0).length,
+    [visibleChatServices, unreadByService]
+  );
+
+  const hasChatIndicator = useMemo(
+    () =>
+      visibleChatServices.some(
+        (s) => (unreadByService[s.id] || 0) === 0 && unreadIndicatorByService[s.id] === true
+      ),
+    [visibleChatServices, unreadByService, unreadIndicatorByService]
+  );
+
+  const hasSleepingChats = useMemo(
+    () =>
+      inTauri &&
+      visibleChatServices.some(
+        (s) => !loadedServices.includes(s.id) && serviceStatusById[s.id] !== 'loading'
+      ),
+    [inTauri, visibleChatServices, loadedServices, serviceStatusById]
+  );
+
+  const hubSummary = useMemo(() => {
+    if (visibleChatServices.length === 0) return 'No chat apps enabled';
+    if (totalChatUnread > 0) {
+      return `${totalChatUnread} unread across ${unreadChatAppCount} chat ${unreadChatAppCount === 1 ? 'app' : 'apps'}`;
+    }
+    if (hasChatIndicator) return 'New chat activity';
+    if (visibleChatServices.some((s) => serviceStatusById[s.id] === 'loading')) {
+      return 'Syncing chat apps…';
+    }
+    if (visibleChatServices.some((s) => serviceStatusById[s.id] === 'auth_required')) {
+      return 'Sign in required';
+    }
+    if (!visibleChatServices.some((s) => loadedServices.includes(s.id))) {
+      return 'Chat apps are sleeping';
+    }
+    return 'All caught up';
+  }, [
+    visibleChatServices,
+    totalChatUnread,
+    unreadChatAppCount,
+    hasChatIndicator,
+    serviceStatusById,
+    loadedServices,
+  ]);
+
   // Sync theme
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('relay-theme', theme);
   }, [theme]);
+
+  // Persist Hub preferences
+  useEffect(() => {
+    localStorage.setItem(START_ON_HUB_STORAGE_KEY, String(startOnHub));
+  }, [startOnHub]);
+
+  useEffect(() => {
+    localStorage.setItem(AUTOLOAD_CHATS_STORAGE_KEY, String(autoLoadChats));
+  }, [autoLoadChats]);
 
   // Persist enabled platforms
   useEffect(() => {
@@ -178,9 +309,33 @@ export function App() {
   // Listen for live unread badge updates from child webview document titles
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    void listenServiceUnread(({ service, count, title }) => {
+    void listenServiceUnread(({ service, count, hasIndicator, title }) => {
+      const prevCount = unreadRef.current[service] ?? 0;
+      const prevIndicator = indicatorRef.current[service] === true;
+      unreadRef.current[service] = count;
+      indicatorRef.current[service] = hasIndicator;
+
       setUnreadByService((prev) => (prev[service] === count ? prev : { ...prev, [service]: count }));
+      setUnreadIndicatorByService((prev) =>
+        prev[service] === hasIndicator ? prev : { ...prev, [service]: hasIndicator }
+      );
       setTitlesByService((prev) => (prev[service] === title ? prev : { ...prev, [service]: title }));
+
+      if (count > prevCount || (!prevIndicator && hasIndicator)) {
+        const now = Date.now();
+        setLastActivityByService((prev) => ({ ...prev, [service]: now }));
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  // Listen for child webview page load / auth redirect status updates
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listenServiceStatus(({ service, status }) => {
+      setServiceStatusById((prev) => (prev[service] === status ? prev : { ...prev, [service]: status }));
     }).then((fn) => {
       unlisten = fn;
     });
@@ -222,32 +377,146 @@ export function App() {
     };
   }, []);
 
+  const clearServiceTracking = useCallback((serviceId: string, resetTitle = false) => {
+    unreadRef.current[serviceId] = 0;
+    indicatorRef.current[serviceId] = false;
+    setUnreadByService((prev) => ({ ...prev, [serviceId]: 0 }));
+    setUnreadIndicatorByService((prev) => ({ ...prev, [serviceId]: false }));
+    setServiceStatusById((prev) => ({ ...prev, [serviceId]: 'idle' }));
+    setLastActivityByService((prev) => omitKey(prev, serviceId));
+    if (resetTitle) {
+      setTitlesByService((prev) => omitKey(prev, serviceId));
+    }
+  }, []);
+
+  const handleSelectHub = useCallback(async () => {
+    setWebviewError(null);
+    setActiveServiceId(null);
+    try {
+      await showHub();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      void appendClientLog('ERROR', `showHub failed: ${msg}`);
+    }
+  }, []);
+
   const handleSelectService = useCallback(
     async (serviceId: string, urlOverride?: string) => {
       setWebviewError(null);
       setActiveServiceId(serviceId);
       localStorage.setItem(ACTIVE_STORAGE_KEY, serviceId);
       const targetUrl = urlOverride ?? allServices.find((s) => s.id === serviceId)?.url;
+      setServiceStatusById((prev) => {
+        const cur = prev[serviceId];
+        if (cur === 'ready' || cur === 'auth_required') return prev;
+        return { ...prev, [serviceId]: 'loading' };
+      });
       try {
         const loaded = await switchService(serviceId, targetUrl);
         setLoadedServices(loaded);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         void appendClientLog('ERROR', `switchService(${serviceId}) failed: ${msg}`);
+        setServiceStatusById((prev) => ({ ...prev, [serviceId]: 'idle' }));
         setWebviewError(msg);
       }
     },
     [allServices]
   );
 
-  // Launch initial service on mount
-  useEffect(() => {
-    if (activeServiceId) {
-      void handleSelectService(activeServiceId);
+  const handlePreloadService = useCallback(
+    async (serviceId: string, urlOverride?: string) => {
+      if (!inTauri) return;
+      const targetUrl = urlOverride ?? allServices.find((s) => s.id === serviceId)?.url;
+      setServiceStatusById((prev) => {
+        const cur = prev[serviceId];
+        if (cur === 'ready' || cur === 'auth_required') return prev;
+        return { ...prev, [serviceId]: 'loading' };
+      });
+      try {
+        const loaded = await preloadService(serviceId, targetUrl);
+        setLoadedServices(loaded);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        void appendClientLog('ERROR', `preloadService(${serviceId}) failed: ${msg}`);
+        setServiceStatusById((prev) => ({ ...prev, [serviceId]: 'idle' }));
+      }
+    },
+    [allServices, inTauri]
+  );
+
+  const handlePreloadAllChats = useCallback(async () => {
+    if (!inTauri || isPreloadingAll) return;
+    const toLoad = visibleChatServices.filter((s) => !loadedServicesRef.current.includes(s.id));
+    if (toLoad.length === 0) return;
+
+    setIsPreloadingAll(true);
+    try {
+      for (let i = 0; i < toLoad.length; i += 1) {
+        const svc = toLoad[i];
+        await handlePreloadService(svc.id, svc.url);
+        if (i < toLoad.length - 1) {
+          await delay(PRELOAD_STAGGER_MS);
+        }
+      }
+    } finally {
+      setIsPreloadingAll(false);
     }
+  }, [inTauri, isPreloadingAll, visibleChatServices, handlePreloadService]);
+
+  const handleReloadService = useCallback(async (serviceId: string) => {
+    setServiceStatusById((prev) => ({ ...prev, [serviceId]: 'loading' }));
+    try {
+      await reloadService(serviceId);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      void appendClientLog('ERROR', `reloadService(${serviceId}) failed: ${msg}`);
+      setServiceStatusById((prev) => ({ ...prev, [serviceId]: 'idle' }));
+    }
+  }, []);
+
+  // Launch initial view (Hub or last active service) and optionally preload enabled chat apps
+  useEffect(() => {
+    let cancelled = false;
+    const initialActiveId = activeServiceId;
+
+    if (initialActiveId) {
+      void handleSelectService(initialActiveId);
+    } else {
+      void showHub();
+    }
+
+    if (autoLoadChats && inTauri) {
+      const chatTargets = visibleChatServices.filter((s) => s.id !== initialActiveId);
+      if (chatTargets.length > 0) {
+        void (async () => {
+          setIsPreloadingAll(true);
+          try {
+            // Brief initial pause so the Hub/active shell paints before spawning background webviews
+            await delay(150);
+            for (let i = 0; i < chatTargets.length; i += 1) {
+              if (cancelled) break;
+              const svc = chatTargets[i];
+              await handlePreloadService(svc.id, svc.url);
+              if (i < chatTargets.length - 1 && !cancelled) {
+                await delay(PRELOAD_STAGGER_MS);
+              }
+            }
+          } finally {
+            if (!cancelled) {
+              setIsPreloadingAll(false);
+            }
+          }
+        })();
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Global keyboard shortcuts: Ctrl+K, Ctrl+1..9, Ctrl+R
+  // Global keyboard shortcuts: Ctrl+0 (Hub), Ctrl+K, Ctrl+1..9, Ctrl+R
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
@@ -255,9 +524,12 @@ export function App() {
       if (key === 'k') {
         e.preventDefault();
         setShowPalette((prev) => !prev);
+      } else if (key === '0') {
+        e.preventDefault();
+        void handleSelectHub();
       } else if (key === 'r' && activeServiceId) {
         e.preventDefault();
-        void reloadService(activeServiceId);
+        void handleReloadService(activeServiceId);
       } else if (/^[1-9]$/.test(key)) {
         const idx = Number(key) - 1;
         const target = visibleServices[idx];
@@ -269,7 +541,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeServiceId, visibleServices, handleSelectService]);
+  }, [activeServiceId, visibleServices, handleSelectHub, handleSelectService, handleReloadService]);
 
   const handleTogglePlatform = async (platform: Platform) => {
     const nextEnabled = !enabledPlatforms[platform];
@@ -279,17 +551,18 @@ export function App() {
     if (!nextEnabled) {
       const loaded = await hibernateService(platform);
       setLoadedServices(loaded);
-      setUnreadByService((prev) => ({ ...prev, [platform]: 0 }));
+      clearServiceTracking(platform);
       if (activeServiceId === platform) {
         const nextServices = buildServices(nextMap, emailAccounts);
         const fallback = nextServices.find((s) => s.enabled) ?? null;
-        setActiveServiceId(fallback?.id ?? null);
         if (fallback) {
           void handleSelectService(fallback.id, fallback.url);
+        } else {
+          void handleSelectHub();
         }
       }
-    } else if (!activeServiceId) {
-      void handleSelectService(platform, PLATFORM_META[platform].url);
+    } else if (autoLoadChats && inTauri) {
+      void handlePreloadService(platform, PLATFORM_META[platform].url);
     }
   };
 
@@ -336,17 +609,16 @@ export function App() {
     if (!nextEnabled) {
       const loaded = await hibernateService(accountId);
       setLoadedServices(loaded);
-      setUnreadByService((prev) => ({ ...prev, [accountId]: 0 }));
+      clearServiceTracking(accountId);
       if (activeServiceId === accountId) {
         const nextServices = buildServices(enabledPlatforms, nextAccounts);
         const fallback = nextServices.find((s) => s.enabled) ?? null;
-        setActiveServiceId(fallback?.id ?? null);
         if (fallback) {
           void handleSelectService(fallback.id, fallback.url);
+        } else {
+          void handleSelectHub();
         }
       }
-    } else if (!activeServiceId) {
-      void handleSelectService(accountId, EMAIL_PROVIDER_META[target.provider].url);
     }
   };
 
@@ -356,23 +628,15 @@ export function App() {
 
     const loaded = await removeService(accountId);
     setLoadedServices(loaded);
-    setUnreadByService((prev) => {
-      const copy = { ...prev };
-      delete copy[accountId];
-      return copy;
-    });
-    setTitlesByService((prev) => {
-      const copy = { ...prev };
-      delete copy[accountId];
-      return copy;
-    });
+    clearServiceTracking(accountId, true);
 
     if (activeServiceId === accountId) {
       const nextServices = buildServices(enabledPlatforms, nextAccounts);
       const fallback = nextServices.find((s) => s.enabled) ?? null;
-      setActiveServiceId(fallback?.id ?? null);
       if (fallback) {
         void handleSelectService(fallback.id, fallback.url);
+      } else {
+        void handleSelectHub();
       }
     }
   };
@@ -380,25 +644,17 @@ export function App() {
   const handleHibernate = async (serviceId: string) => {
     const loaded = await hibernateService(serviceId);
     setLoadedServices(loaded);
-    setUnreadByService((prev) => ({ ...prev, [serviceId]: 0 }));
+    clearServiceTracking(serviceId);
     if (activeServiceId === serviceId) {
-      const next = visibleServices.find((s) => s.id !== serviceId && loaded.includes(s.id)) ?? null;
-      setActiveServiceId(next?.id ?? null);
-      if (next) {
-        void handleSelectService(next.id, next.url);
-      }
+      setActiveServiceId(null);
+      void showHub();
     }
   };
 
   const handleResetServiceData = async (serviceId: string) => {
     const loaded = await resetServiceData(serviceId);
     setLoadedServices(loaded);
-    setUnreadByService((prev) => ({ ...prev, [serviceId]: 0 }));
-    setTitlesByService((prev) => {
-      const copy = { ...prev };
-      delete copy[serviceId];
-      return copy;
-    });
+    clearServiceTracking(serviceId, true);
     if (activeServiceId === serviceId) {
       const target = allServices.find((s) => s.id === serviceId);
       if (target) {
@@ -414,7 +670,11 @@ export function App() {
         visibleServices={visibleServices}
         loadedServices={loadedServices}
         unreadByService={unreadByService}
+        unreadIndicatorByService={unreadIndicatorByService}
+        totalChatUnread={totalChatUnread}
+        hasChatIndicator={hasChatIndicator}
         theme={theme}
+        onSelectHub={() => void handleSelectHub()}
         onSelectService={(id) => void handleSelectService(id)}
         onOpenAddEmail={() => setShowAddEmail(true)}
         onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
@@ -426,10 +686,14 @@ export function App() {
         <TopBar
           activeService={activeService}
           pageTitle={activeServiceId ? titlesByService[activeServiceId] : undefined}
+          hubSummary={hubSummary}
+          hasSleepingChats={hasSleepingChats}
+          isPreloadingAll={isPreloadingAll}
+          onPreloadAllChats={() => void handlePreloadAllChats()}
           onBack={() => activeServiceId && void navigateService(activeServiceId, 'back')}
           onForward={() => activeServiceId && void navigateService(activeServiceId, 'forward')}
           onHome={() => activeService && void resetServiceHome(activeService.id, activeService.url)}
-          onReload={() => activeServiceId && void reloadService(activeServiceId)}
+          onReload={() => activeServiceId && void handleReloadService(activeServiceId)}
           onHibernate={() => activeServiceId && void handleHibernate(activeServiceId)}
           onOpenPalette={() => setShowPalette(true)}
         />
@@ -450,23 +714,23 @@ export function App() {
               )}
             </div>
           ) : !activeService ? (
-            <div className="empty-state">
-              <Layers size={36} strokeWidth={1.5} color="var(--text-tertiary)" />
-              <h3>Select an app or email account</h3>
-              <p>
-                {visibleServices.length === 0
-                  ? 'All apps are currently hidden. Enable one in Options or add an email account.'
-                  : 'Choose a messaging app or email account from the sidebar, or connect Gmail, Google Workspace, or Outlook.'}
-              </p>
-              <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-                <button className="btn-primary" onClick={() => setShowAddEmail(true)}>
-                  <MailPlus size={15} /> Add Email Account
-                </button>
-                <button className="btn-secondary" onClick={() => setShowSettings(true)}>
-                  <Settings size={15} /> Open Options
-                </button>
-              </div>
-            </div>
+            <HubView
+              chatServices={visibleChatServices}
+              visibleServices={visibleServices}
+              loadedServices={loadedServices}
+              unreadByService={unreadByService}
+              unreadIndicatorByService={unreadIndicatorByService}
+              serviceStatusById={serviceStatusById}
+              lastActivityByService={lastActivityByService}
+              inTauri={inTauri}
+              isPreloadingAll={isPreloadingAll}
+              onSelectService={(id) => void handleSelectService(id)}
+              onPreloadService={(id, url) => void handlePreloadService(id, url)}
+              onPreloadAllChats={() => void handlePreloadAllChats()}
+              onReloadService={(id) => void handleReloadService(id)}
+              onHibernateService={(id) => void handleHibernate(id)}
+              onOpenSettings={() => setShowSettings(true)}
+            />
           ) : !inTauri ? (
             <div className="empty-state">
               <PlatformIcon platform={activeService.provider} size={42} colored />
@@ -500,12 +764,16 @@ export function App() {
           enabledPlatforms={enabledPlatforms}
           emailAccounts={emailAccounts}
           loadedServices={loadedServices}
+          startOnHub={startOnHub}
+          autoLoadChats={autoLoadChats}
+          onToggleStartOnHub={() => setStartOnHub((v) => !v)}
+          onToggleAutoLoadChats={() => setAutoLoadChats((v) => !v)}
           onTogglePlatform={(p) => void handleTogglePlatform(p)}
           onToggleEmailAccount={(id) => void handleToggleEmailAccount(id)}
           onUpdateEmailAccount={handleUpdateEmailAccount}
           onRemoveEmailAccount={(id) => void handleRemoveEmailAccount(id)}
           onOpenAddEmail={() => setShowAddEmail(true)}
-          onReloadService={(id) => void reloadService(id)}
+          onReloadService={(id) => void handleReloadService(id)}
           onHibernateService={(id) => void handleHibernate(id)}
           onResetServiceData={(id) => void handleResetServiceData(id)}
           onClose={() => setShowSettings(false)}
@@ -524,10 +792,13 @@ export function App() {
           visibleServices={visibleServices}
           activeService={activeService}
           unreadByService={unreadByService}
+          totalChatUnread={totalChatUnread}
+          hasChatIndicator={hasChatIndicator}
           theme={theme}
+          onSelectHub={() => void handleSelectHub()}
           onSelectService={(id) => void handleSelectService(id)}
           onOpenAddEmail={() => setShowAddEmail(true)}
-          onReloadActive={() => activeServiceId && void reloadService(activeServiceId)}
+          onReloadActive={() => activeServiceId && void handleReloadService(activeServiceId)}
           onOpenSettings={() => setShowSettings(true)}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           onClose={() => setShowPalette(false)}
